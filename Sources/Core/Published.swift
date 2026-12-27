@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// Where a paper was formally published, as opposed to its preprint.
 public struct Publication: Codable, Hashable {
@@ -20,11 +21,20 @@ extension Item {
         guard let p = published else { return self }
         var item = self
         (item.type, item.venue, item.date) = (p.type, p.venue, p.year)
-        (item.volume, item.issue, item.pages) = (p.volume, p.issue, p.pages)
-        (item.doi, item.arxiv) = (p.doi, "")
+        // What the sources leave out may have been filled in by hand.
+        if !p.volume.isEmpty { item.volume = p.volume }
+        if !p.issue.isEmpty { item.issue = p.issue }
+        if !p.pages.isEmpty { item.pages = p.pages }
+        (item.doi, item.arxiv) = (p.doi.isEmpty ? publisherDOI ?? "" : p.doi, "")
         if !p.url.isEmpty { item.url = p.url }
         return item
     }
+    /// Takes over what the check found, unless it was dismissed before and nobody asks again.
+    public mutating func found(_ p: Publication, askedAgain: Bool = false) {
+        guard askedAgain || p.label != dismissed?.label else { return }
+        (published, dismissed) = (p, nil)
+    }
+    public mutating func dismissPublication() { (published, dismissed) = (nil, published) }
     /// Where to look for this paper in print: "ICLR 2026", or the journal or "arXiv" as entered.
     public var outlet: String { published?.label ?? abbreviation(venue) }
     public var isPublished: Bool { published.map { !$0.doi.isEmpty } ?? false }
@@ -55,7 +65,18 @@ func conference(_ abbr: String) -> (abbr: String, name: String)? {
     return conferences.first { $0.abbr.lowercased() == key }
 }
 
+/// The list asks for these in every row each time it is drawn, and a venue takes dozens of patterns to recognise.
+private let abbreviations = OSAllocatedUnfairLock(initialState: [String: String]())
+
 func abbreviation(_ venue: String) -> String {
+    if let known = abbreviations.withLock({ $0[venue] }) { return known }
+    let short = recognise(venue)
+    abbreviations.withLock { $0[venue] = short }
+    return short
+}
+
+private func recognise(_ venue: String) -> String {
+    if venue.hasPrefix("Findings") { return "Findings" }  // of ACL, EMNLP: not the conference itself
     if let j = journals.first(where: { $0.value.caseInsensitiveCompare(venue) == .orderedSame }) { return j.key }
     return conferences.first {
         venue.range(of: #"(?<![A-Za-z])\#($0.abbr)(?![A-Za-z])"#, options: .regularExpression) != nil
@@ -66,7 +87,7 @@ func abbreviation(_ venue: String) -> String {
 /// Authors announce acceptance in free text: "Accepted to ICRA 2026", "AAAI-27", "... Systems (IROS) 2026".
 /// Anything that might mean something else is left for the other sources.
 func acceptance(in note: String) -> (abbr: String, name: String, year: String)? {
-    let doubt = #"(?i)\b(submitted|submission|under review|in review|reject\w*|workshops?|challenge|competition|exten\w+|previous\w*|prior|journal version)\b"#
+    let doubt = #"(?i)\b(submitted|submission|under review|in review|reject\w*|workshops?|challenge|competition|exten\w+|previous\w*|prior|journal version|findings|withdr\w+|declined|not (yet )?(been )?(accepted|published))\b"#
     guard note.range(of: doubt, options: .regularExpression) == nil else { return nil }
     func first(_ pattern: String) -> String? {
         guard let r = try? NSRegularExpression(pattern: pattern), let m = r.firstMatch(in: note, range: NSRange(note.startIndex..., in: note)), let g = Range(m.range(at: 1), in: note) else { return nil }
@@ -85,8 +106,9 @@ func acceptance(in note: String) -> (abbr: String, name: String, year: String)? 
 /// "conf/iclr/WangZZ26" -> ICLR 2026. Semantic Scholar's own year is the preprint's, so it is not used.
 func publication(dblp key: String) -> Publication? {
     let p = key.split(separator: "/")
-    guard p.count == 3, p[0] == "conf", let c = conference(String(p[1])), let r = p[2].range(of: #"\d\d(?=[a-z]?$)"#, options: .regularExpression) else { return nil }
-    return Publication(venue: c.name, year: "20" + p[2][r], source: "DBLP")
+    guard p.count == 3, p[0] == "conf", let c = conference(String(p[1])), let r = p[2].range(of: #"\d\d(?=[a-z]?$)"#, options: .regularExpression), let n = Int(p[2][r]) else { return nil }
+    let nextYear = Calendar(identifier: .gregorian).component(.year, from: Date()) + 1
+    return Publication(venue: c.name, year: "\(2000 + n > nextYear ? 1900 + n : 2000 + n)", source: "DBLP")
 }
 
 func sameTitle(_ a: String, _ b: String) -> Bool {
@@ -125,7 +147,7 @@ func parseOpenReview(_ data: Data, title: String) throws -> Publication? {
     let copied = "OpenReview.net/Public_Article"  // records taken over from DBLP, with only the venue to go by
     return (notes.filter { $0.content.venueid?.value != copied } + notes.filter { $0.content.venueid?.value == copied }).lazy.compactMap { n -> Publication? in
         let id = n.content.venueid?.value ?? "", venue = n.content.venue?.value ?? "", url = "https://openreview.net/forum?id=\(n.id)"
-        guard venue.range(of: #"(?i)submi|reject|withdr|workshop|under review"#, options: .regularExpression) == nil else { return nil }
+        guard venue.range(of: #"(?i)submi|reject|withdr|workshop|under review|findings"#, options: .regularExpression) == nil else { return nil }
         if id == "TMLR", let when = n.pdate {
             return Publication(venue: journals["TMLR"]!, year: "\(Calendar.current.component(.year, from: Date(timeIntervalSince1970: when / 1000)))", type: "journalArticle", url: url, source: "OpenReview")
         }
@@ -151,7 +173,8 @@ extension Publication {
 
 extension Search {
     /// Looks for the formal publication of each entry. `settled` gets results as they come; nil means none was found.
-    /// Two bulk requests and Crossref settle most papers. OpenReview allows 20 a minute, so it only sees the rest.
+    /// Two bulk requests and Crossref settle most papers. OpenReview allows 20 a minute, so it only sees the rest,
+    /// and of those already found only one that is asked about by itself.
     public func publications(of items: [Item], settled: @MainActor @Sendable ([String: Publication?]) -> Void) async throws {
         var failed: [String] = []
         func attempt<T>(_ source: String, _ work: () async throws -> T) async throws -> T? {
@@ -193,7 +216,8 @@ extension Search {
         for item in items {
             if let p = doi[item.id].flatMap({ records[$0.lowercased()] }) ?? dblp[item.id].flatMap(publication(dblp:)) { done[item.id] = p }
             else if let a = arxiv(item).flatMap({ notes[$0]?.note }).flatMap(acceptance) { done[item.id] = Publication(venue: a.name, year: a.year, source: "作者在 arXiv 的说明") }
-            else { rest.append(item) }
+            else if item.published == nil || items.count == 1 { rest.append(item) }
+            else { done.updateValue(item.published, forKey: item.id) }
         }
         await settled(done)
 

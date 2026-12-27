@@ -12,6 +12,7 @@ public struct Hit: Identifiable {
 public actor Search {
     public static let shared = Search()
     public static let pageSize = 25
+    static let busy = "请求太频繁，请过一会儿再试"
     private var nextCall: [String: Date] = [:]
 
     public func run(_ source: Source, _ query: String, start: Int = 0) async throws -> (hits: [Hit], total: Int) {
@@ -62,7 +63,7 @@ public actor Search {
 
     func request(_ url: URL) -> URLRequest {
         var r = URLRequest(url: url, timeoutInterval: 60)
-        r.setValue("PaperLite/0.1", forHTTPHeaderField: "User-Agent")
+        r.setValue("Sheaf/0.2", forHTTPHeaderField: "User-Agent")
         return r
     }
 
@@ -74,9 +75,13 @@ public actor Search {
 
     private func check(_ response: URLResponse) throws {
         let code = (response as? HTTPURLResponse)?.statusCode ?? 0
-        if code == 429 || code == 503 { throw Failure("请求太频繁，请过一会儿再试") }
+        if code == 429 || code == 503 { throw Failure(Search.busy) }
         guard code == 200 else { throw Failure("服务器返回错误 \(code)") }
     }
+}
+
+extension Item {
+    public var arxivPDF: URL? { arxiv.isEmpty ? nil : arxivID("arxiv:" + arxiv).flatMap { URL(string: "https://arxiv.org/pdf/\($0)") } }
 }
 
 public func arxivURL(_ query: String, start: Int) -> URL {
@@ -113,7 +118,7 @@ public func parseArxiv(_ data: Data) throws -> (hits: [Hit], total: Int) {
         item.url = "https://arxiv.org/abs/\(id)"
         item.abstract = text(e, "*[local-name()='summary']")
         item.tags = try e.nodes(forXPath: "*[local-name()='category']/@term").compactMap(\.stringValue)
-        return Hit(item: item, pdf: URL(string: "https://arxiv.org/pdf/\(id)"))
+        return Hit(item: item, pdf: item.arxivPDF)
     }
     return (hits, Int(text(xml, "//*[local-name()='totalResults']")) ?? hits.count)
 }

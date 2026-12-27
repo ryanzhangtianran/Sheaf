@@ -1,14 +1,13 @@
 import Core
 import SwiftUI
-import Translation
 
 @main
-struct PaperLiteApp: App {
+struct SheafApp: App {
     @NSApplicationDelegateAdaptor(Delegate.self) var delegate
     @StateObject var m = AppModel()
 
     var body: some Scene {
-        Window("PaperLite", id: "main") {
+        Window("Sheaf", id: "main") {
             ContentView().environmentObject(m).onAppear { delegate.model = m }
         }
         .windowStyle(.hiddenTitleBar)  // the tabs take its place
@@ -34,7 +33,9 @@ struct PaperLiteApp: App {
                 Button("翻译所选或本页") { m.translatePDF() }.keyboardShortcut("t", modifiers: [.command, .control])
             }
         }
-        Settings { SettingsView().environmentObject(m) }
+        Settings {
+            AsHighAsNeeded(limit: (NSScreen.main?.visibleFrame.height ?? 800) - 60) { SettingsView() }.frame(width: 500).fixedSize(horizontal: false, vertical: true).environmentObject(m)
+        }
     }
 }
 
@@ -44,6 +45,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
 
     /// ⌘W closes the tab in front, and the window only from the library. ⌘1 to ⌘9 pick a tab, a middle click closes one.
     func applicationDidFinishLaunching(_ note: Notification) {
+        applyAppearance(UserDefaults.standard.string(forKey: "appearance") ?? "")
         NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .otherMouseUp]) { [weak self] event in
             guard let m = self?.model, event.window?.identifier?.rawValue == "main" else { return event }
             if event.type == .otherMouseUp {
@@ -85,7 +87,7 @@ struct ContentView: View {
         .overlay(alignment: .top) { TabBar().ignoresSafeArea(edges: .top) }
         .background(ToolbarRow())
         .frame(minWidth: 820, minHeight: 480)
-        .navigationTitle(m.tabs.first { $0.id == m.active }.map(m.title) ?? "PaperLite")
+        .navigationTitle(m.tabs.first { $0.id == m.active }.map(m.title) ?? "Sheaf")
         .alert("确认大量删除？", isPresented: Binding(get: { m.manyDeletions != nil }, set: { if !$0 { m.manyDeletions = nil } })) {
             Button("继续并删除", role: .destructive) { m.syncNow(allowManyDeletions: true) }
             Button("取消", role: .cancel) {}
@@ -186,14 +188,14 @@ struct PaperRow<Mark: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(item.title.isEmpty ? "（无标题）" : item.title).fontWeight(.medium).lineLimit(2)
+            Text(item.shownTitle).fontWeight(.medium).lineLimit(2)
             HStack(spacing: 6) {
                 Text(byline).lineLimit(1)
                 Spacer(minLength: 0)
                 mark
             }.font(.callout).foregroundStyle(.secondary)
         }
-        .padding(.vertical, 9).help(item.title)
+        .padding(.vertical, 9).help(item.shownTitle)
     }
 
     private var byline: String {
@@ -202,6 +204,7 @@ struct PaperRow<Mark: View>: View {
 }
 
 extension Item {
+    var shownTitle: String { title.isEmpty ? "（无标题）" : readable(title) }
     var byline: String { creators.prefix(2).map(\.last).joined(separator: ", ") + (creators.count > 2 ? " 等" : "") }
 }
 
@@ -240,13 +243,12 @@ struct WebLink: View {
 
 struct TranslateButton: View {
     let item: Item
-    @StateObject private var panel = Panel()
-    final class Panel: ObservableObject { @Published var shown = false }
+    @StateObject private var translator = Translator()
     var body: some View {
-        let text = [item.title, item.abstract].filter { !$0.isEmpty }.joined(separator: "\n\n")
-        Button("翻译", systemImage: "translate") { panel.shown = true }.disabled(text.isEmpty)
+        let text = readable([item.title, item.abstract].filter { !$0.isEmpty }.joined(separator: "\n\n"))
+        Button("翻译", systemImage: "translate") { translator.start(text, at: .zero) }.disabled(text.isEmpty)
             .help("翻译标题和摘要")
-            .translationPresentation(isPresented: $panel.shown, text: text, arrowEdge: .bottom)
+            .popover(isPresented: Binding { translator.anchor != nil } set: { if !$0 { translator.close() } }, arrowEdge: .bottom) { TranslationText(translator: translator).frame(width: 420) }
     }
 }
 
@@ -257,56 +259,72 @@ struct ItemList: View {
     @Binding var showInfo: Bool
 
     var body: some View {
-        let rows = m.rows  // filtered and sorted on every read
         GeometryReader { space in
-            let wide = space.size.width > 1310  // then titles have room enough, and the other columns share the rest
-            Table(rows, selection: $m.selection, sortOrder: $m.sort) {
-                TableColumn("标题", value: \.title, comparator: .localizedStandard) { item in
-                    HStack(spacing: 6) {
-                        Image(systemName: "doc.text.fill").imageScale(.small).foregroundStyle(.secondary).opacity(item.files.isEmpty ? 0 : 1).accessibilityLabel("有 PDF").accessibilityHidden(item.files.isEmpty)
-                        Text(item.title.isEmpty ? "（无标题）" : item.title).lineLimit(1)
-                    }.frame(minHeight: 28).help(item.title)  // sets the height of the row
-                }.width(min: 200, ideal: 220, max: wide ? 860 : nil)
-                TableColumn("作者", value: \.authors, comparator: .localizedStandard) { Text($0.byline).lineLimit(1).foregroundStyle(.secondary) }.width(min: 80, ideal: 130, max: wide ? 240 : 170)  // the tight limits leave spare width to the title
-                TableColumn("年份", value: \.year) { Text($0.year).foregroundStyle(.secondary) }.width(min: 44, ideal: 50, max: wide ? 80 : 52)
-                TableColumn("出处", value: \.outlet, comparator: .localizedStandard) { item in
-                    HStack(spacing: 4) {
-                        Image(systemName: "checkmark.seal.fill").imageScale(.small).foregroundStyle(.green).opacity(item.published == nil ? 0 : 1).accessibilityLabel("已录用").accessibilityHidden(item.published == nil)
-                        if let p = item.published {
-                            Text(p.short).lineLimit(1).frame(width: 48, alignment: .leading)  // so the years line up too
-                            Text(p.year).monospacedDigit().fixedSize()
-                        } else { Text(item.outlet).lineLimit(1).foregroundStyle(.secondary) }
-                    }.font(.subheadline).help(item.published?.venue ?? item.venue)
-                }.width(min: 104, ideal: 106, max: wide ? 140 : 110)
-                TableColumn("添加日期", value: \.added) { Text($0.added, format: Date.ISO8601FormatStyle(timeZone: .current).year().month().day()).monospacedDigit().lineLimit(1).foregroundStyle(.secondary) }.width(min: 88, ideal: 90, max: wide ? 130 : 92)
-            }
-            .environment(\.defaultMinListRowHeight, 36)  // the stripes below the last entry follow this
-            .contextMenu(forSelectionType: String.self) { ids in
-                if !ids.isEmpty {
-                    if ids.count == 1, let item = m.library.items[ids.first!] {
-                        if item.files.isEmpty { Button("添加 PDF…") { pickPDFs { m.addPDFs($0, to: item.id) } } } else { Button("阅读 PDF") { m.open(item) } }
-                        Button("信息和笔记") { m.selection = ids; showInfo = true }
-                        Divider()
-                    }
-                    Button("核对录用") { m.selection = ids; m.checkPublished(m.selected) }.disabled(m.status != nil)
-                    Button("复制 BibTeX") { m.selection = ids; m.copyBibTeX(m.selected) }
-                    Button("导出 BibTeX…") { m.selection = ids; m.exportBibTeX(m.selected) }
-                    Button("删除…", role: .destructive) { m.selection = ids; m.confirmDelete = true }
-                }
-            } primaryAction: { ids in for id in ids { if let item = m.library.items[id] { m.open(item) } } }
-            .onDeleteCommand { if m.active == nil, !m.selection.isEmpty { m.confirmDelete = true } }
-            .overlay {
-                if m.library.items.isEmpty {
-                    ContentUnavailableView {
-                        Label("文献库是空的", systemImage: "books.vertical")
-                    } description: { Text("拖入 PDF，或在设置里从 Zotero 导入") } actions: {
-                        SettingsLink { Text("打开设置…") }
-                        Button("在线检索") { m.place = .search }
-                    }
-                } else if rows.isEmpty { ContentUnavailableView.search }
-            }
-            .dropDestination(for: URL.self) { urls, _ in guard m.active == nil else { return false }; m.addPDFs(urls); return true }
+            ItemTable(m: m, rows: m.rows, selection: m.selection, sort: m.sort, isEmpty: m.library.items.isEmpty,
+                      hidden: m.active != nil, wide: space.size.width > 1310, showInfo: $showInfo).equatable()
         }
+    }
+}
+
+/// Drawing the table is the slowest thing in the app, so it is only done when what it shows has changed, and not for
+/// every progress message or while a PDF is in front.
+struct ItemTable: View, Equatable {
+    let m: AppModel  // not observed
+    let rows: [Item], selection: Set<String>, sort: [KeyPathComparator<Item>], isEmpty: Bool, hidden: Bool
+    let wide: Bool  // then titles have room enough, and the other columns share the rest
+    @Binding var showInfo: Bool
+
+    static func == (a: Self, b: Self) -> Bool {
+        a.hidden && b.hidden || a.wide == b.wide && a.isEmpty == b.isEmpty && a.selection == b.selection && a.sort == b.sort && a.rows == b.rows
+    }
+
+    var body: some View {
+        Table(rows, selection: Binding { m.selection } set: { m.selection = $0 }, sortOrder: Binding { m.sort } set: { m.sort = $0 }) {
+            TableColumn("标题", value: \.shownTitle, comparator: .localizedStandard) { item in
+                HStack(spacing: 6) {
+                    Image(systemName: "doc.text.fill").imageScale(.small).foregroundStyle(.secondary).opacity(item.files.isEmpty ? 0 : 1).accessibilityLabel("有 PDF").accessibilityHidden(item.files.isEmpty)
+                    Text(item.shownTitle).lineLimit(1)
+                }.frame(minHeight: 28).help(item.shownTitle)  // sets the height of the row
+            }.width(min: 200, ideal: 220, max: wide ? 860 : nil)
+            TableColumn("作者", value: \.authors, comparator: .localizedStandard) { Text($0.byline).lineLimit(1).foregroundStyle(.secondary) }.width(min: 80, ideal: 130, max: wide ? 240 : 170)  // the tight limits leave spare width to the title
+            TableColumn("年份", value: \.year) { Text($0.year).foregroundStyle(.secondary) }.width(min: 44, ideal: 50, max: wide ? 80 : 52)
+            TableColumn("出处", value: \.outlet, comparator: .localizedStandard) { item in
+                HStack(spacing: 4) {  // the names start under the column's title
+                    if let p = item.published {
+                        Text(p.short).lineLimit(1).frame(width: 48, alignment: .leading)  // so the years line up too
+                        Text(p.year).monospacedDigit().fixedSize()
+                        Image(systemName: "checkmark.seal.fill").imageScale(.small).foregroundStyle(.green).accessibilityLabel("已录用")
+                    } else { Text(item.outlet).lineLimit(1) }
+                }.font(.subheadline).foregroundStyle(.secondary).help(item.published?.venue ?? item.venue)
+            }.width(min: 104, ideal: 106, max: wide ? 140 : 110)
+            TableColumn("添加日期", value: \.added) { Text($0.added, format: Date.ISO8601FormatStyle(timeZone: .current).year().month().day()).monospacedDigit().lineLimit(1).foregroundStyle(.secondary) }.width(min: 88, ideal: 90, max: wide ? 130 : 92)
+        }
+        .environment(\.defaultMinListRowHeight, 36)  // the stripes below the last entry follow this
+        .contextMenu(forSelectionType: String.self) { ids in
+            if !ids.isEmpty {
+                if ids.count == 1, let item = m.library.items[ids.first!] {
+                    if item.files.isEmpty { Button("添加 PDF…") { pickPDFs { m.addPDFs($0, to: item.id) } } } else { Button("阅读 PDF") { m.open(item) } }
+                    Button("信息和笔记") { m.selection = ids; showInfo = true }
+                    Divider()
+                }
+                Button("核对录用") { m.selection = ids; m.checkPublished(m.selected) }
+                Button("复制 BibTeX") { m.selection = ids; m.copyBibTeX(m.selected) }
+                Button("导出 BibTeX…") { m.selection = ids; m.exportBibTeX(m.selected) }
+                Button("删除…", role: .destructive) { m.selection = ids; m.confirmDelete = true }
+            }
+        } primaryAction: { ids in for id in ids { if let item = m.library.items[id] { m.open(item) } } }
+        .onDeleteCommand { if m.active == nil, !m.selection.isEmpty { m.confirmDelete = true } }
+        .overlay {
+            if isEmpty {
+                ContentUnavailableView {
+                    Label("文献库是空的", systemImage: "books.vertical")
+                } description: { Text("拖入 PDF，或在设置里从 Zotero 导入") } actions: {
+                    SettingsLink { Text("打开设置…") }
+                    Button("在线检索") { m.place = .search }
+                }
+            } else if rows.isEmpty { ContentUnavailableView.search }
+        }
+        .dropDestination(for: URL.self) { urls, _ in guard m.active == nil else { return false }; m.addPDFs(urls); return true }
     }
 }
 
@@ -319,12 +337,18 @@ struct InfoPage: View {
     var body: some View {
         ReadingPage(compact: true) {
             VStack(alignment: .leading, spacing: 10) {
-                field("标题", \.title).font(.title3.weight(.semibold))
+                EditField(label: "标题", prompt: "标题", value: item.title, shown: readable(item.title)) { text in m.edit(item.id) { $0.title = text } }.font(.title3.weight(.semibold))
                 EditField(label: "作者", prompt: "作者，用分号分隔", value: item.creators.map(\.full).joined(separator: "; ")) { text in
-                    m.edit(item.id) { $0.creators = split(text, ";").map(Creator.init(full:)) }
+                    m.edit(item.id) { $0.creators = Creator.list(text, keeping: $0.creators) }
                 }.foregroundStyle(.secondary)
                 HStack(spacing: 8) {
-                    if item.files.isEmpty { Button("添加 PDF…", systemImage: "doc.badge.plus") { pickPDFs { m.addPDFs($0, to: item.id) } } }
+                    if item.files.isEmpty {
+                        let add = Button("添加 PDF…", systemImage: "doc.badge.plus") { pickPDFs { m.addPDFs($0, to: item.id) } }.help("添加本机上的 PDF")
+                        if item.arxivPDF == nil { add } else {
+                            Button("下载 PDF", systemImage: "arrow.down.doc") { m.downloadPDF(item) }.disabled(m.status != nil).help("从 arXiv 下载")
+                            add.labelStyle(.iconOnly)  // no room for two labels
+                        }
+                    }
                     else if item.files.count > 1 { Menu("阅读 PDF", systemImage: "book") { ForEach(item.files) { f in Button(f.name) { m.open(item, f) } } }.fixedSize() }
                     else if m.active == nil { Button("阅读 PDF", systemImage: "book") { m.open(item) }.buttonStyle(.borderedProminent) }
                     Group {
@@ -343,7 +367,7 @@ struct InfoPage: View {
                     if item.published != nil { Button("复制预印本版") { m.copyBibTeX([item], preprint: true) } }
                     Button("复制") { m.copyBibTeX([item]) }
                 }.controlSize(.small)
-                Text(bibtex([item]).trimmingCharacters(in: .newlines)).font(.caption.monospaced()).textSelection(.enabled)
+                Text(m.bibtex([item]).trimmingCharacters(in: .newlines)).font(.caption.monospaced()).textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(10).background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
             }
@@ -401,6 +425,7 @@ struct PublishedCard: View {
                     HStack(spacing: 4) {
                         Text("依据：\(p.source)")
                         if let url = URL(string: p.url), url.scheme == "https" { Link("查看", destination: url) }
+                        Button("不是这篇") { m.edit(item.id) { $0.dismissPublication() } }.buttonStyle(.plain).foregroundStyle(Color.accentColor).help("取消录用标记，BibTeX 改回预印本；以后批量核对时不再标上")
                     }.font(.caption).foregroundStyle(.secondary)
                 } else if let date = m.checked[item.id] {
                     Text("没有查到录用记录").font(.headline)
@@ -413,40 +438,6 @@ struct PublishedCard: View {
             Button(m.checked[item.id] == nil ? "核对" : "重新核对") { m.checkPublished([item]) }.controlSize(.small).disabled(m.status != nil)
         }
         .padding(12).background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 10))
-    }
-}
-
-final class Draft: ObservableObject { @Published var text = "" }
-
-/// Saves on every keystroke but keeps showing what was typed, so "a; " is not tidied away mid-word.
-struct EditField: View {
-    let label: String
-    var prompt = ""
-    var long = false
-    let value: String
-    let commit: (String) -> Void
-    @StateObject private var draft = Draft()
-    @FocusState private var focused: Bool
-
-    var body: some View {
-        Group {
-            if long {
-                // The hidden copy of the text gives the editor its height, so the page scrolls and not the editor.
-                Text(draft.text.isEmpty ? prompt : draft.text + " ").foregroundStyle(.tertiary).opacity(draft.text.isEmpty ? 1 : 0)
-                    .lineSpacing(5)  // the editor sets its lines a little further apart
-                    .frame(maxWidth: .infinity, alignment: .topLeading).accessibilityHidden(true)
-                    .overlay {
-                        TextEditor(text: $draft.text).scrollContentBackground(.hidden).scrollDisabled(true)
-                            .lineSpacing(4).padding(.horizontal, -5).padding(.bottom, -20).accessibilityLabel(label)
-                    }
-                    .font(.body)
-            } else { TextField(label, text: $draft.text, prompt: Text(prompt), axis: .vertical).textFieldStyle(.plain) }
-        }
-        .focused($focused)
-        .onAppear { draft.text = value }
-        .onChange(of: value) { if !focused { draft.text = value } }
-        .onChange(of: focused) { if !focused { draft.text = value } }
-        .onChange(of: draft.text) { if focused { commit(draft.text) } }
     }
 }
 
@@ -480,7 +471,7 @@ struct HitDetail: View {
     var body: some View {
         ReadingPage {
             VStack(alignment: .leading, spacing: 10) {
-                Text(hit.item.title).font(.title.weight(.semibold))
+                Text(hit.item.shownTitle).font(.title.weight(.semibold))
                 Text(hit.item.creators.map(\.full).joined(separator: "; ")).foregroundStyle(.secondary)
                 Text([hit.item.venue, hit.item.date, hit.item.doi, hit.item.arxiv].filter { !$0.isEmpty }.joined(separator: " · ")).font(.callout).foregroundStyle(.secondary)
                 HStack(spacing: 8) {
@@ -489,31 +480,90 @@ struct HitDetail: View {
                     WebLink(item: hit.item)
                     TranslateButton(item: hit.item)
                 }.controlSize(.large).padding(.top, 6)
-                if hit.pdf == nil { Text("IEEE 的 PDF 需要你自己的订阅权限：在网页下载后，把文件拖到条目的“PDF”页。").font(.caption).foregroundStyle(.secondary) }
+                if hit.pdf == nil { Text("IEEE 的 PDF 需要你自己的订阅权限：在网页下载后，把文件拖到条目右侧的信息栏，或点那里的“添加 PDF…”。").font(.caption).foregroundStyle(.secondary) }
             }
             VStack(alignment: .leading, spacing: 8) {
                 Heading("摘要")
-                Text(hit.item.abstract.isEmpty ? "这条记录没有提供摘要。" : hit.item.abstract).lineSpacing(4).foregroundStyle(hit.item.abstract.isEmpty ? .secondary : .primary)
+                Text(hit.item.abstract.isEmpty ? "这条记录没有提供摘要。" : readable(hit.item.abstract)).lineSpacing(4).foregroundStyle(hit.item.abstract.isEmpty ? .secondary : .primary)
             }
         }.textSelection(.enabled)
     }
 }
 
+/// The colours offered for highlights, by the name kept in the settings.
+let highlightColors: [(id: String, name: String, color: NSColor)] = [("yellow", "黄色", .systemYellow), ("green", "绿色", .systemGreen), ("blue", "蓝色", .systemCyan), ("pink", "粉色", .systemPink), ("purple", "紫色", .systemPurple)]
+
+/// "" follows the system.
+func applyAppearance(_ name: String) { NSApp.appearance = ["light": NSAppearance.Name.aqua, "dark": .darkAqua][name].flatMap(NSAppearance.init(named:)) }
+
 struct SettingsView: View {
     @EnvironmentObject var m: AppModel
     @Environment(\.dismiss) private var dismiss
+    @AppStorage("appearance") private var appearance = ""
+    @AppStorage("highlightColor") private var highlight = "yellow"
     @AppStorage("davServer") private var server = ""
     @AppStorage("davUser") private var user = ""
+    @AppStorage("syncAtLaunch") private var syncAtLaunch = false
+    @AppStorage("translateSelection") private var translateSelection = true
+    @AppStorage("translateWith") private var translateWith = "volcano"
+    @AppStorage("chatAddress") private var chatAddress = ""
+    @AppStorage("chatModel") private var chatModel = ""
+    @StateObject private var chatKey = Draft()
+    @StateObject private var chatNote = Draft()
     @StateObject private var password = Draft()
+    @StateObject private var size = Draft()
 
     var body: some View {
         Form {
+            Section("通用") {
+                Picker("外观", selection: $appearance) { Text("跟随系统").tag(""); Text("浅色").tag("light"); Text("深色").tag("dark") }
+                    .onChange(of: appearance) { applyAppearance(appearance) }
+                LabeledContent("高亮颜色") {
+                    HStack(spacing: 10) {
+                        ForEach(highlightColors, id: \.id) { c in
+                            Button { highlight = c.id } label: {
+                                Circle().fill(Color(nsColor: c.color)).frame(width: 16, height: 16)
+                                    .padding(3).overlay { Circle().strokeBorder(Color.primary.opacity(highlight == c.id ? 0.6 : 0), lineWidth: 1.5) }
+                            }.buttonStyle(.plain).help(c.name).accessibilityLabel(c.name).accessibilityAddTraits(highlight == c.id ? .isSelected : [])
+                        }
+                    }
+                }
+            }
             Section {
-                TextField("WebDAV 地址", text: $server, prompt: Text("https://dav.example.com/dav/"))
+                Toggle("选中文字后自动翻译", isOn: $translateSelection)
+                Picker("翻译服务", selection: $translateWith) { ForEach(FreeTranslation.allCases, id: \.rawValue) { Text($0.name).tag($0.rawValue) }; Text("大模型").tag("chat") }
+                if translateWith == "chat" {
+                    TextField("接口地址", text: $chatAddress, prompt: Text(verbatim: "https://api.deepseek.com"))
+                    TextField("模型", text: $chatModel, prompt: Text(verbatim: "deepseek-chat"))
+                    SecureField("API Key", text: $chatKey.text, prompt: Text("留空表示不修改"))
+                    LabeledContent(chatNote.text) {
+                        Button("保存并测试") {
+                            m.attempt { if !chatKey.text.isEmpty { try Keychain.write(chatKey.text, .translation); chatKey.text = ""; Translator.forgetKey() } }
+                            chatNote.text = "正在测试…"
+                            Task { do { chatNote.text = "可以用：robot → " + (try await translate("robot", with: Translator.service())).text } catch { chatNote.text = error.localizedDescription } }
+                        }.disabled(chatAddress.isEmpty || chatModel.isEmpty)
+                    }
+                }
+            } header: { Text("翻译") } footer: {
+                note(translateWith == "chat" ? "支持 OpenAI 格式的接口，用你自己的账户计费。选中的文字会发给这个服务，API Key 保存在系统钥匙串。" : "不需要账户。选中的文字会发给所选的服务，它不可用时换成另外两家；单词还会查有道词典。看保密的稿件时，可以先关掉自动翻译。")
+            }
+            Section {
+                LabeledContent("位置") {
+                    HStack {
+                        Text((m.library.root.path as NSString).abbreviatingWithTildeInPath).textSelection(.enabled)
+                        Button("在访达中显示") { NSWorkspace.shared.activateFileViewerSelecting([m.library.root]) }
+                    }
+                }
+                LabeledContent("内容", value: "\(m.library.items.count) 篇文献，\(m.library.items.values.reduce(0) { $0 + $1.files.count }) 个 PDF\(size.text)")
+                LabeledContent("从 Zotero 导入") { Button("导入…") { dismiss(); m.importFromZotero() }.disabled(m.status != nil) }
+            } header: { Text("文献库") } footer: { note("导入条目、分类、标签、笔记、PDF 和批注。只读取 Zotero 的数据，不会改动它；已经导入过的条目不会覆盖。") }
+            Section {
+                TextField("WebDAV 地址", text: $server, prompt: Text(verbatim: "https://dav.example.com/dav/"))
                 TextField("用户名", text: $user)
                 SecureField("密码", text: $password.text, prompt: Text("留空表示不修改"))
-                LabeledContent("") {
-                    Button("保存密码并同步") {
+                Toggle("打开应用时自动同步", isOn: $syncAtLaunch).disabled(server.isEmpty)
+                LabeledContent("上次同步：" + (m.lastSync?.formatted(date: .abbreviated, time: .shortened) ?? "还没有记录")) {
+                    Button("保存并同步") {
                         m.attempt {
                             if !password.text.isEmpty { try Keychain.write(password.text); password.text = "" }
                             dismiss()  // progress and results show in the main window
@@ -521,16 +571,15 @@ struct SettingsView: View {
                         }
                     }.disabled(server.isEmpty || m.status != nil)
                 }
-            } header: { Text("同步") } footer: {
-                Text("可以和 Zotero 用同一个服务器。Zotero 会自动在地址后加 /zotero，这里需要自己写全。PaperLite 只使用这个地址下的 paperlite 文件夹。密码保存在系统钥匙串。")
-                    .multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
-            }
-            Section {
-                LabeledContent("从 Zotero 导入") { Button("导入…") { dismiss(); m.importFromZotero() }.disabled(m.status != nil) }
-            } header: { Text("导入") } footer: {
-                Text("导入条目、分类、标签、笔记、PDF 和批注。只读取 Zotero 的数据，不会改动它；已经导入过的条目不会覆盖。")
-                    .multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
-            }
-        }.formStyle(.grouped).frame(width: 480).fixedSize(horizontal: false, vertical: true)
+            } header: { Text("同步") } footer: { note("可以和 Zotero 用同一个服务器。Zotero 会自动在地址后加 /zotero，这里需要自己写全。Sheaf 只使用这个地址下的 paperlite 文件夹。密码保存在系统钥匙串。") }
+        }
+        .formStyle(.grouped)
+        .task(id: m.library.items.count) {
+            let folder = m.library.url("files")
+            let bytes = await Task.detached { ((try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.fileSizeKey])) ?? []).reduce(0) { $0 + ((try? $1.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) } }.value
+            size.text = "，占用 " + Int64(bytes).formatted(.byteCount(style: .file))
+        }
     }
+
+    private func note(_ text: String) -> some View { Text(text).multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading) }
 }

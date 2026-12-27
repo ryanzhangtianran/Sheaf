@@ -2,6 +2,8 @@ import Foundation
 
 public struct SyncReport: Equatable {
     public var uploaded = 0, downloaded = 0, deletedOnServer = 0, movedToTrash = 0, conflicts = 0, skipped = 0
+    /// Files the server refuses because of their size.
+    public var tooLarge: [String] = []
 }
 
 /// Raised before anything is deleted, so an emptied folder on one side cannot silently empty the other.
@@ -17,7 +19,7 @@ private struct SyncState: Codable {
 }
 
 /// Compares each file with what both sides held after the last sync. Nothing is lost: a conflicting local copy goes to
-/// `conflicts/`, a file deleted elsewhere goes to the Trash, and an edit always beats a deletion.
+/// `conflicts/`, a file deleted elsewhere goes to the Trash, and an edit always beats a deletion, also for the PDFs of the edited entry.
 public func sync(_ library: Library, with dav: WebDAV, allowManyDeletions: Bool = false, progress: @escaping @MainActor (String) -> Void = { _ in }) async throws -> SyncReport {
     try await Syncer(library, dav).run(allowManyDeletions, progress)
 }
@@ -54,7 +56,10 @@ private actor Syncer {
         let before = try stat(path)
         try FileManager.default.copyItem(at: library.url(path), to: clone)
         let sha = try Layout.sha(clone)
-        guard let tag = try await dav.upload(clone, to: path, replacing: replacing) else {
+        let uploaded: String?
+        // One refused file must not hold up all the others.
+        do { uploaded = try await dav.upload(clone, to: path, replacing: replacing) } catch is TooLarge { return report.tooLarge.append(path) }
+        guard let tag = uploaded else {
             // Someone else wrote it first.
             if let now = try await dav.tag(path) { try await merge(path, sha, now, retry: false) } else { report.skipped += 1 }
             return
@@ -108,9 +113,13 @@ private actor Syncer {
         defer { try? saveState() }
         let paths = Set(local.keys).union(remote.keys).union(known.keys).sorted()
         var done = 0
-        // All PDFs first, so a PDF is always there before the entry that names it.
-        for folder in Layout.folders {
-            var waiting = paths.filter { $0.hasPrefix(folder + "/") }[...]
+        // PDFs arrive before the entry that names them and go after it. By then it is clear whether the entry stays.
+        let leaving = Set(paths.filter { path in
+            guard path.hasPrefix("files/"), let last = known[path], (local[path] == nil) != (remote[path] == nil) else { return false }
+            return local[path].map { $0 == last.sha } ?? WebDAV.same(remote[path], last.tag)
+        })
+        for step in [paths.filter { $0.hasPrefix("files/") && !leaving.contains($0) }, paths.filter { $0.hasPrefix("items/") }, leaving.sorted()] {
+            var waiting = step[...]
             try await withThrowingTaskGroup(of: Void.self) { group in
                 func startNext() {
                     guard let path = waiting.popFirst() else { return }
@@ -146,11 +155,11 @@ private actor Syncer {
         case (nil, nil):
             state.entries[path] = nil
         case (let mine?, nil):
-            if mine == last?.sha {
+            if mine == last?.sha, await !library.lists(path) {
                 if try await library.discard(path, expected: mine) { state.entries[path] = nil; report.movedToTrash += 1 } else { report.skipped += 1 }
             } else { try await push(path, replacing: nil) }
         case (nil, let theirs?):
-            if let last, WebDAV.same(theirs, last.tag) {
+            if let last, WebDAV.same(theirs, last.tag), await !library.lists(path) {
                 if try await dav.delete(path, tag: theirs) { state.entries[path] = nil; report.deletedOnServer += 1 } else { report.skipped += 1 }
             } else { try await merge(path, nil, theirs) }
         case (let mine?, let theirs?):

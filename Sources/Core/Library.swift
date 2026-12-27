@@ -11,6 +11,11 @@ public struct Creator: Codable, Hashable {
         let parts = full.split(separator: " ").map(String.init)
         self.init(first: parts.dropLast().joined(separator: " "), last: parts.last ?? "")
     }
+    /// "Ada Lovelace; Jur van den Berg". Names that did not change keep their division, which the text does not show.
+    public static func list(_ text: String, keeping old: [Creator]) -> [Creator] {
+        let known = Dictionary(old.map { ($0.full, $0) }, uniquingKeysWith: { a, _ in a })
+        return text.split(separator: ";").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.map { known[$0] ?? Creator(full: $0) }
+    }
 }
 
 public struct PDFFile: Codable, Hashable, Identifiable {
@@ -32,6 +37,8 @@ public struct Item: Codable, Hashable, Identifiable {
     public var files: [PDFFile] = []
     /// Found by the online check, see Published.swift.
     public var published: Publication?
+    /// A finding the user called wrong.
+    public var dismissed: Publication?
     public var added = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
     public init() {}
 
@@ -39,8 +46,10 @@ public struct Item: Codable, Hashable, Identifiable {
     public var authors: String { creators.map(\.last).joined(separator: ", ") }
 
     public func matches(_ query: String) -> Bool {
-        let text = ([title, venue, date, doi, arxiv, abstract, notes] + tags + creators.map(\.full)).joined(separator: "\n")
-        return query.split(separator: " ").allSatisfy { text.localizedStandardContains($0) }
+        // "π0.5" finds "$\pi_{0.5}$", which is shown as "π₀.₅": all three are the same without the small digits.
+        let text = ([title, venue, date, doi, arxiv, abstract, notes] + tags + creators.map(\.full) + [title, abstract].filter { $0.contains("$") || $0.contains("\\") }.map(readable))
+            .joined(separator: "\n").precomposedStringWithCompatibilityMapping
+        return query.precomposedStringWithCompatibilityMapping.split(separator: " ").allSatisfy { text.localizedStandardContains($0) }
     }
 
     public func isSamePaper(as other: Item) -> Bool {
@@ -179,6 +188,9 @@ public final class Library: ObservableObject {
         didReplace(path)
         return true
     }
+
+    /// Whether an entry names this PDF.
+    func lists(_ path: String) -> Bool { items.values.contains { $0.files.contains { "files/\($0.id).pdf" == path } } }
 
     func discard(_ path: String, expected: String) throws -> Bool {
         guard !hasUnsavedEdits(path), try Layout.sha(url(path)) == expected else { return false }

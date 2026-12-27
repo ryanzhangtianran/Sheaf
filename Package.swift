@@ -2,11 +2,11 @@
 import PackageDescription
 
 let package = Package(
-    name: "PaperLite",
+    name: "Sheaf",
     platforms: [.macOS("14.4")],
     targets: [
         .target(name: "Core", linkerSettings: [.linkedLibrary("sqlite3")]),
-        .executableTarget(name: "PaperLite", dependencies: ["Core"], path: "Sources/App"),
+        .executableTarget(name: "Sheaf", dependencies: ["Core"], path: "Sources/App"),
         .executableTarget(name: "Check", dependencies: ["Core"]),
     ]
 )

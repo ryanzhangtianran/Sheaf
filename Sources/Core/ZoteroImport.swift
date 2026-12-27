@@ -4,11 +4,12 @@ import PDFKit
 import SQLite3
 
 public struct ImportReport {
-    public var items = 0, pdfs = 0, annotations = 0, skippedExisting = 0
+    public var items = 0, pdfs = 0, annotations = 0, skippedExisting = 0, skippedDeleted = 0
     public var problems: [String] = []
 }
 
 /// Copies a Zotero library in. Works on a temporary copy of the database and never writes to the Zotero folder.
+/// Importing again adds what is new and PDFs that were missing. Entries deleted here since do not come back.
 public func importZotero(from zotero: URL, into root: URL) throws -> ImportReport {
     let fm = FileManager.default
     let temp = fm.temporaryDirectory.appendingPathComponent("paperlite-\(newID())")
@@ -71,13 +72,58 @@ public func importZotero(from zotero: URL, into root: URL) throws -> ImportRepor
         attachments[r[1].isEmpty ? r[0] : r[1], default: []].append(r)
     }
 
+    /// Copies the PDFs that are not here yet. Annotations a PDF cannot hold come back as text.
+    func addPDFs(_ files: [[String]], label: String, unless has: (String) -> Bool = { _ in false }) throws -> (files: [PDFFile], notes: String) {
+        var added: [PDFFile] = [], extra = ""
+        for a in files {
+            let label = label.isEmpty ? a[4] : label
+            guard a[2] != "3" else { continue }  // web link, no file
+            guard a[3] == "application/pdf" else { report.problems.append("非 PDF 附件未导入：\(label)"); continue }
+            let name = a[4].hasPrefix("storage:") ? String(a[4].dropFirst(8)) : (a[4] as NSString).lastPathComponent
+            let from = a[4].hasPrefix("storage:") ? zotero.appendingPathComponent("storage/\(a[5])/\(name)") : URL(fileURLWithPath: a[4])
+            let to = root.appendingPathComponent("files/\(a[5]).pdf")
+            if has(a[5]), fm.fileExists(atPath: to.path) { continue }
+            guard fm.fileExists(atPath: from.path) else { report.problems.append("本机没有这个 PDF：\(label)"); continue }
+            if !fm.fileExists(atPath: to.path) {
+                try fm.copyItem(at: from, to: to)  // an APFS clone, takes no extra space
+                if let marks = annotations[a[0]] {
+                    let failed = embed(marks, in: to)
+                    report.annotations += marks.count - failed.count
+                    for m in failed {
+                        report.problems.append("一条批注转存到了笔记：\(label)")
+                        extra += "\n\n[批注] \([m[2], m[3]].filter { !$0.isEmpty }.joined(separator: " — "))"
+                    }
+                }
+            }
+            added.append(PDFFile(id: a[5], name: name))
+            report.pdfs += 1
+        }
+        return (added, extra)
+    }
+
+    // Every entry ever imported, to tell a deleted one from a new one.
+    let record = root.appendingPathComponent("zotero.json")
+    var imported = Set((try? JSONDecoder().decode([String].self, from: Data(contentsOf: record))) ?? [])
+    defer { try? JSONEncoder().encode(imported.sorted()).write(to: record, options: .atomic) }
+
     for r in try db.rows("SELECT itemID, key, typeName, dateAdded FROM items JOIN itemTypes USING(itemTypeID) WHERE \(live) AND typeName != 'annotation'") {
         let (id, key, type) = (r[0], r[1], r[2])
         if type == "note", standaloneNotes[id] == nil { continue }
         let files = attachments[id] ?? []
         if type == "attachment", files.first?[0] != id { continue }  // child attachment, handled with its parent
         let target = root.appendingPathComponent("items/\(key).json")
-        if fm.fileExists(atPath: target.path) { report.skippedExisting += 1; continue }
+        if fm.fileExists(atPath: target.path) {
+            report.skippedExisting += 1
+            imported.insert(key)
+            guard let old = try? Layout.decode(target) else { continue }
+            let new = try addPDFs(files, label: old.title) { id in old.files.contains { $0.id == id } }
+            guard !new.files.isEmpty, var now = try? Layout.decode(target) else { continue }  // read again: copying takes a while
+            now.files += new.files.filter { f in !now.files.contains { $0.id == f.id } }
+            now.notes += new.notes
+            try Layout.encode(now).write(to: target, options: .atomic)
+            continue
+        }
+        if imported.contains(key) { report.skippedDeleted += 1; continue }
 
         let f = fields[id] ?? [:]
         var item = Item()
@@ -102,31 +148,11 @@ public func importZotero(from zotero: URL, into root: URL) throws -> ImportRepor
         let dates = ISO8601DateFormatter()
         if let d = dates.date(from: r[3].replacingOccurrences(of: " ", with: "T") + "Z") { item.added = d }
 
-        for a in files {
-            let label = item.title.isEmpty ? a[4] : item.title
-            guard a[2] != "3" else { continue }  // web link, no file
-            guard a[3] == "application/pdf" else { report.problems.append("非 PDF 附件未导入：\(label)"); continue }
-            let name = a[4].hasPrefix("storage:") ? String(a[4].dropFirst(8)) : (a[4] as NSString).lastPathComponent
-            let from = a[4].hasPrefix("storage:") ? zotero.appendingPathComponent("storage/\(a[5])/\(name)") : URL(fileURLWithPath: a[4])
-            let to = root.appendingPathComponent("files/\(a[5]).pdf")
-            guard fm.fileExists(atPath: from.path) else { report.problems.append("本机没有这个 PDF：\(label)"); continue }
-            if !fm.fileExists(atPath: to.path) {
-                try fm.copyItem(at: from, to: to)  // an APFS clone, takes no extra space
-                if let marks = annotations[a[0]] {
-                    let failed = embed(marks, in: to)
-                    report.annotations += marks.count - failed.count
-                    // What the PDF cannot hold is kept as text.
-                    for m in failed {
-                        report.problems.append("一条批注转存到了笔记：\(label)")
-                        item.notes += "\n\n[批注] \([m[2], m[3]].filter { !$0.isEmpty }.joined(separator: " — "))"
-                    }
-                }
-            }
-            if item.title.isEmpty { item.title = (name as NSString).deletingPathExtension }
-            item.files.append(PDFFile(id: a[5], name: name))
-            report.pdfs += 1
-        }
+        let new = try addPDFs(files, label: item.title)
+        (item.files, item.notes) = (new.files, item.notes + new.notes)
+        if item.title.isEmpty, let name = new.files.first?.name { item.title = (name as NSString).deletingPathExtension }
         try Layout.encode(item).write(to: target, options: .atomic)
+        imported.insert(key)
         report.items += 1
     }
     return report

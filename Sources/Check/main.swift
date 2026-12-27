@@ -3,6 +3,7 @@
 import AppKit
 import Foundation
 import PDFKit
+import SwiftUI
 
 var failures = 0
 func expect(_ ok: Bool, _ what: String, line: Int = #line) {
@@ -48,17 +49,48 @@ func makePDF(_ text: String) throws -> URL {
     item.creators = [Creator(full: "José García")]
     item.date = "2024-05"
     item.pages = "1-9"
-    let bib = bibtex([item, item])
+    var twin = item
+    (twin.id, twin.added) = (newID(), item.added.addingTimeInterval(60))
+    let bib = bibtex([item, twin], among: [])
     expect(bib.contains(#"{Q\&A: $x_1$ at 5\% cost}"#), "BibTeX escapes text, not math")
     expect(bib.contains("@article{garcia2024qa,") && bib.contains("@article{garcia2024qa2,"), "BibTeX keys are unique ASCII")
     expect(bib.contains("pages = {1--9}"), "BibTeX page range")
+    expect(bibtex([twin, item], among: []).hasPrefix("@article{garcia2024qa2,") && bibtex([twin], among: [item, twin]).hasPrefix("@article{garcia2024qa2,"), "a BibTeX key does not depend on the order or on what else is exported")
+    let tex = [#"$π_{0.5}$: a Model"#: "π₀.₅: a Model", #"$\pi_0$ and \pi_{0.7}"#: "π₀ and π₀.₇", #"$π^3$, VGGT-$Ω$"#: "π³, VGGT-Ω", #"$v_t \rightarrow v_{t+1}$"#: "vₜ → vₜ₊₁", #"$x_{\theta}^*$"#: "x_θ*",
+               #"\textbf{A \emph{b}} by 5\% \& $\textit{Robot Resume}$"#: "A b by 5% & Robot Resume", #"$\frac{1}{2}$ of $10^{-3}$"#: "1/2 of 10⁻³",
+               "from $5 to $10, my_file_1": "from $5 to $10, my_file_1", "snake_case and {braces}": "snake_case and {braces}", #"\unknown{x} $"#: #"\unknown{x} $"#, "": ""]
+    for (raw, shown) in tex { expect(readable(raw) == shown, "LaTeX is shown as \(shown.isEmpty ? "(nothing)" : shown)" + (readable(raw) == shown ? "" : ", not \(readable(raw))")) }
+    var pi = Item()
+    pi.title = "$π_{0.5}$: a $πx$ Model"
+    expect(["π0.5", "π₀.₅", "π_{0.5}", "model"].allSatisfy(pi.matches) && !pi.matches("π0.7"), "a title with LaTeX is found by what is shown and by what is stored")
+    expect(bibtex([pi], among: []).contains(#"{$\pi_{0.5}$: a $\pi x$ Model}"#), "BibTeX has commands for Greek letters")
+    let long = String(repeating: "A robot moves its arm to the cup. ", count: 400)
+    let cut = pieces(long)
+    expect(cut.count > 1 && cut.allSatisfy { $0.utf8.count <= 4800 && $0.hasSuffix(".") } && cut.joined(separator: " ") + " " == long, "long text is cut between sentences and nothing is lost")
+    expect(pieces(String(repeating: "x", count: 9000), limit: 480).joined().count == 9000 && pieces("π₀ is a model.", limit: 480) == ["π₀ is a model."], "text without sentences is not lost either")
+    expect(String(decoding: try request("R&D + 5% = π", chinese: false, to: .google).httpBody!, as: UTF8.self) == "q=R%26D%20%2B%205%25%20%3D%20%CF%80", "special characters survive the request")
+    expect(try parse(Data(#"[[["甲。","A. ",null],["乙。","B."],[null,null,"jia"]],null,"en"]"#.utf8), from: .google) == "甲。乙。", "Google's sentences are joined")
+    expect(try parse(Data(#"{"translation":"甲","base_resp":{}}"#.utf8), from: .volcano) == "甲" && parse(Data(#"[{"translations":[{"text":"乙"}]}]"#.utf8), from: .bing) == "乙", "Volcano and Bing replies are read")
+    expect(FreeTranslation.allCases.allSatisfy { s in ["<html>Sorry", "{\"code\":401,\"msg\":\"not login\"}", "[]"].allSatisfy { (try? parse(Data($0.utf8), from: s)) == nil } } && (try? parseChat(Data("{}".utf8))) == nil, "a reply without a translation is an error")
+    let entry = Data(#"{"data":{"entries":[{"explain":"n. 政策；策略","entry":"policy"}]}}"#.utf8)
+    expect(parseEntry(entry, of: "Policy") == "n. 政策；策略" && parseEntry(entry, of: "police") == nil, "a dictionary entry is only shown for the same word")
+    let chat = try chatRequest("robot", address: "https://api.example.com/v1/", model: "m", key: "k")
+    expect(chat.url?.absoluteString == "https://api.example.com/v1/chat/completions" && chat.value(forHTTPHeaderField: "Authorization") == "Bearer k", "chat address is completed")
+    expect((try? chatRequest("robot", address: "http://api.example.com", model: "m", key: "k")) == nil, "a key is not sent without encryption")
+    expect(try parseChat(Data(#"{"choices":[{"message":{"content":"<think>hm</think>\n机器人 "}}]}"#.utf8)) == "机器人", "a model's thinking is left out")
+    expect(isChinese("机器人策略 policy") && !isChinese("a robot policy"), "Chinese is recognised")
+    var book = Item()
+    (book.type, book.title, book.venue) = ("book", "Deep Learning", "MIT Press")
+    expect(bibtex([book], among: []).contains("publisher = {MIT Press}"), "a book has a publisher")
+    let old = [Creator(first: "Jur", last: "van den Berg"), Creator(first: "", last: "NVIDIA Research")]
+    expect(Creator.list("Jur van den Berg; Ada B. Lovelace; NVIDIA Research; ", keeping: old) == [old[0], Creator(first: "Ada B.", last: "Lovelace"), old[1]], "adding an author leaves the other names alone")
 
     let says = { (note: String) in acceptance(in: note).map { "\($0.abbr) \($0.year)" } }
     expect(says("Accepted for oral presentation at AAAI-27 (Main Track). 23 pages") == "AAAI 2027" && says("Accepted at ICLR2026") == "ICLR 2026"
         && says("Published in Intelligent Robots and Systems (IROS) 2026. Code: x") == "IROS 2026" && says("the 2024 IEEE International Conference on Robotics and Automation (ICRA)") == "ICRA 2024"
         && says("International Conference on Machine Learning 2026") == "ICML 2026" && says("ICRA 2025 accepted paper. Main Paper 7 pages") == "ICRA 2025", "acceptance is read from authors' notes")
-    expect(["Submitted to CoRL 2024", "NeurIPS 2026 Workshop: Post-Training", "Extended version of our CVPR 2024 paper", "ICRA 10 pages", "24 pages, 14 figures", "MIRACL 2025"].allSatisfy { says($0) == nil }, "other notes are not taken for acceptance")
-    expect(publication(dblp: "conf/iclr/WangZZCZLCPSH26")?.label == "ICLR 2026" && publication(dblp: "conf/corl/LongCWZ024")?.label == "CoRL 2024" && publication(dblp: "journals/corr/abs-2502-01143") == nil, "DBLP keys give venue and year, preprints do not count")
+    expect(["Submitted to CoRL 2024", "NeurIPS 2026 Workshop: Post-Training", "Extended version of our CVPR 2024 paper", "ICRA 10 pages", "24 pages, 14 figures", "MIRACL 2025", "Not accepted at ICLR 2025", "Withdrawn from ICLR 2025", "Findings of ACL 2025"].allSatisfy { says($0) == nil }, "other notes are not taken for acceptance")
+    expect(publication(dblp: "conf/iclr/WangZZCZLCPSH26")?.label == "ICLR 2026" && publication(dblp: "conf/corl/LongCWZ024")?.label == "CoRL 2024" && publication(dblp: "conf/uai/HeckermanGC95")?.label == "UAI 1995" && publication(dblp: "journals/corr/abs-2502-01143") == nil, "DBLP keys give venue and year, preprints do not count")
     func forum(_ venue: String, _ id: String, title: String = "A {B}: c") throws -> String? {
         try parseOpenReview(JSONSerialization.data(withJSONObject: ["notes": [["id": "x", "content": ["title": ["value": title], "venue": ["value": venue], "venueid": ["value": id]]]]]), title: "A B: C")?.label
     }
@@ -71,9 +103,17 @@ func makePDF(_ text: String) throws -> URL {
     var preprint = item
     (preprint.type, preprint.venue, preprint.arxiv, preprint.doi) = ("preprint", "arXiv", "2407.00001", "10.48550/arXiv.2407.00001")
     preprint.published = Publication(venue: "International Conference on Learning Representations", year: "2025", source: "OpenReview")
-    let formal = bibtex([preprint]), original = bibtex([preprint], preprint: true)
-    expect(formal.hasPrefix("@inproceedings{garcia2025qa,") && formal.contains("booktitle = {International Conference on Learning Representations}") && !formal.lowercased().contains("arxiv"), "BibTeX cites the formal publication")
-    expect(original.hasPrefix("@misc{garcia2024qa,") && original.contains("eprint = {2407.00001}"), "BibTeX can still cite the preprint")
+    let formal = bibtex([preprint], among: []), original = bibtex([preprint], among: [], preprint: true)
+    expect(formal.hasPrefix("@inproceedings{garcia2024qa,") && formal.contains("year = {2025}") && formal.contains("booktitle = {International Conference on Learning Representations}") && !formal.lowercased().contains("arxiv"), "BibTeX cites the formal publication")
+    expect(original.hasPrefix("@misc{garcia2024qa,") && original.contains("eprint = {2407.00001}"), "BibTeX can still cite the preprint, under the same key")
+    expect(formal.contains("pages = {1--9}"), "pages filled in by hand are kept when the sources have none")
+    let wrong = preprint.published!
+    preprint.dismissPublication()
+    preprint.found(wrong)
+    expect(preprint.published == nil && bibtex([preprint], among: []).hasPrefix("@misc{"), "a dismissed finding stays away")
+    preprint.found(wrong, askedAgain: true)
+    expect(preprint.published == wrong && preprint.dismissed == nil, "unless one asks again")
+    expect(preprint.arxivPDF?.absoluteString == "https://arxiv.org/pdf/2407.00001" && item.arxivPDF == nil, "address of an arXiv PDF")
 
     let l = try library("core")
     try l.save(item)
@@ -146,6 +186,28 @@ func makePDF(_ text: String) throws -> URL {
     r = try await sync(a, with: dav)
     expect(a.items[ids[4]]?.title == "还在改", "an edit beats a deletion")
 
+    // The same with a PDF: whichever side syncs first, the entry must keep it.
+    for (n, editorFirst) in [(5, true), (6, false)] {
+        try a.attach(try makePDF("kept \(n)"), name: "kept.pdf", to: ids[n])
+        _ = try await sync(a, with: dav); _ = try await sync(b, with: dav)
+        try await tick()
+        try a.delete(a.items[ids[n]]!); try edit(b, n, "还在写 \(n)")
+        for l in editorFirst ? [b, a, b, a] : [a, b, a, b] { _ = try await sync(l, with: dav) }
+        expect([a, b].allSatisfy { l in l.items[ids[n]]?.title == "还在写 \(n)" && l.items[ids[n]]!.files.allSatisfy { Layout.isPDF(l.url($0)) } && l.items[ids[n]]!.files.count == 1 }, "and keeps its PDF, with the \(editorFirst ? "edit" : "deletion") synced first")
+    }
+
+    // test.sh limits the server to 2 MB per file.
+    let bigPDF = try makePDF("big"), h = try FileHandle(forWritingTo: bigPDF)
+    try h.seekToEnd(); try h.write(contentsOf: Data(count: 3_000_000)); try h.close()
+    var heavy = Item(), light = Item()
+    (heavy.title, light.title) = ("大", "小")
+    try a.save(heavy); try a.save(light)
+    try a.attach(bigPDF, name: "big.pdf", to: heavy.id)
+    r = try await sync(a, with: dav)
+    expect(r.tooLarge == ["files/\(a.items[heavy.id]!.files[0].id).pdf"] && r.uploaded == 2, "a PDF the server finds too large does not hold up the rest")
+    try a.delete(a.items[heavy.id]!); try a.delete(a.items[light.id]!)
+    _ = try await sync(a, with: dav); _ = try await sync(b, with: dav)
+
     try await tick()
     try edit(b, 5, "新")
     _ = try await sync(b, with: dav)
@@ -201,8 +263,68 @@ func makePDF(_ text: String) throws -> URL {
     expect(files.count == r.pdfs && files.allSatisfy { Layout.isPDF(l.url($0)) }, "every PDF is there")
     let again = try importZotero(from: folder, into: l.root)
     expect(again.items == 0 && again.skippedExisting == r.items, "importing again changes nothing")
+    let two = l.items.values.filter { !$0.files.isEmpty }.sorted { $0.id < $1.id }.prefix(2)
+    if two.count == 2 {
+        var (gone, bare) = (two[0], two[1])
+        try l.delete(gone)
+        gone = bare
+        try fm.removeItem(at: l.url(bare.files[0]))
+        (bare.files, bare.notes) = ([], "mine")
+        try l.save(bare)
+        let third = try importZotero(from: folder, into: l.root)
+        try l.reload()
+        expect(third.items == 0 && third.skippedDeleted == 1 && l.items[two[0].id] == nil, "a deleted entry does not come back")
+        expect(l.items[bare.id]!.files == gone.files && Layout.isPDF(l.url(gone.files[0])) && l.items[bare.id]!.notes.hasPrefix("mine"), "a missing PDF is filled in, edits stay")
+    }
     let withArxiv = l.items.values.filter { !$0.arxiv.isEmpty }.count
     print("  \(withArxiv) with arXiv id, \(l.items.values.filter { $0.title.isEmpty }.count) without title, \(Set(l.items.values.flatMap(\.collections)).count) collections in use")
+}
+
+/// The app's own edit field in a window off the screen.
+@MainActor func typing() throws {
+    final class Store: ObservableObject { @Published var notes = "old" }
+    struct Page: View {
+        @ObservedObject var store: Store
+        let long: Bool
+        var body: some View { EditField(label: "notes", long: long, value: store.notes, shown: readable(store.notes)) { store.notes = $0 }.frame(width: 300, height: 100) }
+    }
+    func field(_ v: NSView) -> NSView? { v is NSTextView || (v as? NSTextField)?.isEditable == true ? v : v.subviews.lazy.compactMap(field).first }
+    func settle() { RunLoop.main.run(until: Date().addingTimeInterval(0.3)) }
+    NSApplication.shared.setActivationPolicy(.accessory)
+    for long in [true, false] {
+        let store = Store(), window = NSWindow(contentRect: CGRect(x: -3000, y: 0, width: 400, height: 300), styleMask: .titled, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: Page(store: store, long: long))
+        window.orderBack(nil)
+        settle()
+        func type(_ s: String) {
+            guard let f = field(window.contentView!) else { return }
+            window.makeFirstResponder(f)
+            settle()
+            guard let text = f as? NSTextView ?? window.fieldEditor(false, for: f) as? NSTextView else { return }
+            text.setSelectedRange(NSRange(location: (text.string as NSString).length, length: 0))
+            text.insertText(s, replacementRange: NSRange(location: NSNotFound, length: 0))
+            settle()
+        }
+        type("!")
+        let typed = store.notes
+        store.notes = "from the other Mac"  // a sync, while the cursor is still in the field
+        EditField.endEditing()
+        settle()
+        type("?")
+        expect(typed == "old!" && store.notes == "from the other Mac?", "typing after a sync adds to the new text (\(long ? "notes" : "one line")): \(store.notes)")
+        if !long {  // what is shown differs from what is stored
+            EditField.endEditing()
+            store.notes = "$\\pi$"
+            settle()
+            let content = window.contentView!, f = field(content)!, middle = f.convert(CGPoint(x: f.bounds.midX, y: f.bounds.midY), to: content.superview)
+            let hit = content.hitTest(middle)
+            expect(hit.map { $0 === f || $0.isDescendant(of: f) } == true, "a click on a title with LaTeX reaches its text")
+            type("+")
+            expect(store.notes == "$\\pi$+", "editing it changes the stored LaTeX: \(store.notes)")
+        }
+        window.close()
+    }
 }
 
 func live() async throws {
@@ -210,6 +332,12 @@ func live() async throws {
     expect(a.hits.count == Search.pageSize && a.total > 100 && a.hits.allSatisfy { !$0.item.title.isEmpty && !$0.item.creators.isEmpty && $0.pdf != nil }, "arXiv keyword search (\(a.total))")
     let one = try await Search.shared.run(.arxiv, "2407.01812")
     expect(one.hits.first?.item.title == "Equivariant Diffusion Policy", "arXiv lookup by id")
+    for service in [FreeTranslation.volcano, .bing] {
+        let zh = try await translateFree("The robot picks up the cup.", from: [service]), en = try await translateFree("机器人拿起杯子。", from: [service])
+        expect(zh.text.contains("机器人") && en.text.lowercased().contains("robot"), "\(service.name) both ways: \(zh.text) \(en.text)")
+    }
+    let word = try await translate("policy", with: .free(.volcano))
+    expect(word.text.contains("策略"), "a word comes with its dictionary entry: \(word.text.replacingOccurrences(of: "\n", with: " "))")
     let i = try await Search.shared.run(.ieee, "diffusion policy robot manipulation")
     expect(i.hits.count == Search.pageSize && i.hits.allSatisfy { $0.item.doi.hasPrefix("10.") && !$0.item.year.isEmpty }, "IEEE keyword search (\(i.total))")
     let d = try await Search.shared.run(.ieee, "10.1109/LRA.2023.3330663")
@@ -238,10 +366,18 @@ do {
     case "core": try core()
     case "webdav": try await webdav(args[2], args[3], args[4], URL(fileURLWithPath: args[5]))
     case "zotero": try zotero(URL(fileURLWithPath: args[2]))
+    case "typing": try typing()
     case "live": try await live()
     case "published": try await published()
-    default: print("usage: Check core | webdav URL USER PASSWORD FOLDER | zotero FOLDER | live | published"); failures = 1
+    default: print("usage: Check core | webdav URL USER PASSWORD FOLDER | zotero FOLDER | typing | live | published"); failures = 1
     }
-} catch { print("  FAIL threw: \(error)"); failures += 1 }
+} catch {
+    if failures == 0, args.dropFirst().first == "live", error.localizedDescription == Search.busy {
+        print("  skipped: \(error.localizedDescription)")
+        try? fm.removeItem(at: work)
+        exit(75)
+    }
+    print("  FAIL threw: \(error)"); failures += 1
+}
 try? fm.removeItem(at: work)
 exit(failures == 0 ? 0 : 1)

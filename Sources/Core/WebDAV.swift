@@ -1,5 +1,7 @@
 import Foundation
 
+struct TooLarge: Error {}
+
 /// Talks to one folder, `<server>/paperlite/`. Zotero's own `zotero/` folder is never touched.
 public final class WebDAV: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     public let base: URL
@@ -62,6 +64,7 @@ public final class WebDAV: NSObject, URLSessionTaskDelegate, @unchecked Sendable
         let (_, response) = try await session.upload(for: r, fromFile: file)
         let http = response as? HTTPURLResponse
         if http?.statusCode == 412 { return nil }
+        if http?.statusCode == 413 { throw TooLarge() }
         guard let http, [200, 201, 204].contains(http.statusCode) else { throw failure(http?.statusCode ?? 0, "上传 \(path)") }
         return http.value(forHTTPHeaderField: "ETag") ?? ""
     }

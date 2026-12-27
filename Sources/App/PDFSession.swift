@@ -15,8 +15,34 @@ final class PDFSession: ObservableObject {
     private var pendingSave: Task<Void, Never>?
     private var matches: [PDFSelection] = [], matchedQuery = "", matchIndex = 0
 
+    /// Called when text has been selected by hand, and with nil when it no longer is.
+    var onSelection: (String?) -> Void = { _ in }
+    var onScroll: () -> Void = {}
+    private var selecting: Task<Void, Never>?, watching: [NSObjectProtocol] = [], finding = false
+
     init(_ library: Library) {
         self.library = library
+        watching = [
+            NotificationCenter.default.addObserver(forName: .PDFViewSelectionChanged, object: nil, queue: .main) { [weak self] note in
+                let from = note.object as? PDFView
+                MainActor.assumeIsolated { if let self, from === self.view { self.selectionChanged() } }
+            },
+            NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: nil, queue: .main) { [weak self] note in
+                let from = note.object as? NSClipView
+                MainActor.assumeIsolated { if let self, let from, from === self.view.documentView?.enclosingScrollView?.contentView { self.onScroll() } }
+            },
+        ]
+    }
+
+    private func selectionChanged() {
+        selecting?.cancel()
+        guard !finding, !restoring, let now = view.currentSelection?.string, now.contains(where: \.isLetter) else { return onSelection(nil) }
+        selecting = Task { [weak self] in
+            // It changes with every move of the mouse: wait until the button is up and nothing follows.
+            repeat { try? await Task.sleep(for: .milliseconds(300)) } while !Task.isCancelled && NSEvent.pressedMouseButtons & 1 != 0
+            guard !Task.isCancelled, let self, let text = self.view.currentSelection?.string else { return }
+            self.onSelection(unwrapped(text))
+        }
     }
 
     private static func makeView() -> ReaderView {
@@ -90,19 +116,18 @@ final class PDFSession: ObservableObject {
         return unwrapped(selected.isEmpty ? view.currentPage?.string ?? "" : selected)
     }
 
-    /// The selection as SwiftUI places it in the view (from the top), or the middle of the view.
-    var selectionRect: CGRect {
-        let middle = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
-        guard let selected = view.currentSelection, let page = selected.pages.first else { return middle }
-        let r = view.convert(selected.bounds(for: page), from: page).intersection(view.bounds)
-        if r.isEmpty { return middle }
+    /// The selection as SwiftUI places it in the view, from the top. It may have been scrolled out of sight.
+    var selectionRect: CGRect? {
+        guard let selected = view.currentSelection, let page = selected.pages.first else { return nil }
+        let r = view.convert(selected.bounds(for: page), from: page)
         return view.isFlipped ? r : CGRect(x: r.minX, y: view.bounds.height - r.maxY, width: r.width, height: r.height)
     }
 
     func highlight() {
+        let chosen = UserDefaults.standard.string(forKey: "highlightColor"), color = highlightColors.first { $0.id == chosen }?.color ?? .systemYellow
         eachSelectedLine { page, bounds in
             let a = PDFAnnotation(bounds: bounds, forType: .highlight, withProperties: nil)
-            a.color = .systemYellow
+            a.color = color
             page.addAnnotation(a)
         }
         view.clearSelection()
@@ -138,7 +163,9 @@ final class PDFSession: ObservableObject {
         if matchedQuery != query { matches = doc.findString(query, withOptions: .caseInsensitive); matchedQuery = query; matchIndex = -1 }
         guard !matches.isEmpty else { NSSound.beep(); return }
         matchIndex = (matchIndex + 1) % matches.count
+        finding = true
         view.setCurrentSelection(matches[matchIndex], animate: true)
+        finding = false
         view.go(to: matches[matchIndex])
     }
 }

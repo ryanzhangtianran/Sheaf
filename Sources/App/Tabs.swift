@@ -26,7 +26,7 @@ extension AppModel {
         guard id != active else { return }
         let tab = tabs.first { $0.id == id }
         guard pdf.show(tab.flatMap(file)) else { return }
-        translating = false
+        translator.close()
         previous = active
         active = tab?.id
     }
@@ -83,7 +83,7 @@ extension AppModel {
 
     func title(_ tab: ReaderTab) -> String {
         guard let item = library.items[tab.item] else { return "" }
-        return item.files.count > 1 ? file(tab)?.name ?? item.title : item.title.isEmpty ? "（无标题）" : item.title
+        return (item.files.count > 1 ? file(tab)?.name : nil) ?? item.shownTitle
     }
 
     /// Entries can disappear by deleting them here or in a sync.
@@ -283,7 +283,7 @@ struct Reader: View {
             HStack(spacing: 0) {
                 if m.pdf.file != nil {
                     PDFPane(session: m.pdf).id(ObjectIdentifier(m.pdf.view))
-                        .translationPresentation(isPresented: $m.translating, text: m.translationText, attachmentAnchor: .rect(.rect(m.translationAnchor)), arrowEdge: .bottom)
+                        .overlay { TranslationCard(translator: m.translator) }
                 } else {
                     ContentUnavailableView("打不开这个 PDF", systemImage: "doc.questionmark").frame(maxWidth: .infinity, maxHeight: .infinity)
                 }

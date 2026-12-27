@@ -2,6 +2,7 @@
 # Runs every check at once against a throwaway WebDAV server (macOS's own Apache) on localhost.
 # "live" uses arXiv and Crossref, "published" also Semantic Scholar and OpenReview; "zotero" reads ~/Zotero into a temporary folder and is skipped without it.
 cd "${0:A:h}"
+mkdir -p .build
 swift build --product Check > .build/check.log 2>&1 || { grep error: .build/check.log; exit 1; }
 bin="$(swift build --show-bin-path)/Check"
 t=$(mktemp -d); port=$((20000 + RANDOM % 20000)); pass=$(uuidgen)
@@ -27,6 +28,7 @@ DocumentRoot "$t/dav"
 DavLockDB "$t/lock"
 <Directory "$t/dav">
   Dav On
+  LimitRequestBody 2000000
   AuthType Basic
   AuthName test
   AuthUserFile "$t/users"
@@ -38,9 +40,13 @@ C
 trap 'kill $(cat $t/pid); sleep 0.5; rm -rf $t' EXIT
 for i in {1..50}; do curl -s -o /dev/null localhost:$port && break; sleep 0.1; done
 
-run() { "$bin" "$@" > $t/$1.log 2>&1 && echo "PASS $1" > $t/$1.result || echo "FAIL $1" > $t/$1.result; }
+run() {
+  "$bin" "$@" > $t/$1.log 2>&1
+  case $? in 0) echo "PASS $1";; 75) echo "SKIP $1";; *) echo "FAIL $1";; esac > $t/$1.result  # 75: a website is limiting requests
+}
 (
   run core &
+  run typing &
   run webdav http://127.0.0.1:$port/ test $pass $t/dav &
   run live &
   run published &
