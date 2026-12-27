@@ -1,0 +1,319 @@
+import Core
+import SwiftUI
+
+/// One open PDF. The library itself is the first tab and is not in this list.
+struct ReaderTab: Codable, Identifiable, Equatable {
+    let item: String, file: String
+    var id: String { file }
+}
+
+extension AppModel {
+    /// Opens the PDF in a tab, or goes to the tab that already shows it.
+    func open(_ item: Item, _ file: PDFFile? = nil) {
+        guard let file = file ?? item.files.first else {
+            if let url = webURL(item) { NSWorkspace.shared.open(url) }
+            return
+        }
+        if !tabs.contains(where: { $0.id == file.id }) {
+            let here = tabs.firstIndex { $0.id == active }
+            tabs.insert(ReaderTab(item: item.id, file: file.id), at: here.map { $0 + 1 } ?? tabs.count)
+        }
+        select(file.id)
+    }
+
+    /// nil is the library. Only the PDF in front is kept in memory.
+    func select(_ id: String?) {
+        guard id != active else { return }
+        let tab = tabs.first { $0.id == id }
+        guard pdf.show(tab.flatMap(file)) else { return }
+        translating = false
+        previous = active
+        active = tab?.id
+    }
+
+    func close(_ id: String) {
+        guard let i = tabs.firstIndex(where: { $0.id == id }) else { return }
+        if active == id {
+            let next = tabs.contains { $0.id == previous && $0.id != id } ? previous : previous == nil ? nil : (tabs.dropFirst(i + 1).first ?? tabs.prefix(i).last)?.id
+            select(next)
+            guard active != id else { return }  // its highlights could not be saved
+        }
+        closed.append((tabs.remove(at: i), i))
+        if previous == id { previous = nil }
+    }
+
+    func closeOthers(_ id: String) {
+        select(id)
+        for tab in tabs where tab.id != id { close(tab.id) }
+    }
+
+    func reopenClosed() {
+        while let (tab, i) = closed.popLast() {
+            guard file(tab) != nil, !tabs.contains(tab) else { continue }
+            tabs.insert(tab, at: min(i, tabs.count))
+            return select(tab.id)
+        }
+    }
+
+    func move(_ id: String, to index: Int) {
+        guard let i = tabs.firstIndex(where: { $0.id == id }), tabs.indices.contains(index), i != index else { return }
+        tabs.insert(tabs.remove(at: i), at: index)
+    }
+
+    func cycle(_ step: Int) {
+        let all = [nil] + tabs.map { Optional($0.id) }
+        let i = all.firstIndex(of: active) ?? 0
+        select(all[(i + step + all.count) % all.count])
+    }
+
+    /// 1 is the library, 9 is always the last tab.
+    func selectNumber(_ n: Int) {
+        if n == 9 { select(tabs.last?.id) } else if n == 1 { select(nil) } else if tabs.indices.contains(n - 2) { select(tabs[n - 2].id) }
+    }
+
+    func showInLibrary(_ tab: ReaderTab) {
+        select(nil)
+        guard active == nil else { return }
+        filter = ""
+        place = .all
+        selection = [tab.item]
+    }
+
+    func file(_ tab: ReaderTab) -> PDFFile? { library.items[tab.item]?.files.first { $0.id == tab.file } }
+
+    func title(_ tab: ReaderTab) -> String {
+        guard let item = library.items[tab.item] else { return "" }
+        return item.files.count > 1 ? file(tab)?.name ?? item.title : item.title.isEmpty ? "（无标题）" : item.title
+    }
+
+    /// Entries can disappear by deleting them here or in a sync.
+    func dropStaleTabs() {
+        guard tabs.contains(where: { file($0) == nil }) else { return }
+        if let tab = tabs.first(where: { $0.id == active }), file(tab) == nil { select(nil) }
+        tabs.removeAll { file($0) == nil && $0.id != active }
+    }
+}
+
+// MARK: views
+
+/// Shares the row of the window's close button: the library, the open PDFs, and what is running.
+struct TabBar: View {
+    @EnvironmentObject var m: AppModel
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if m.tabs.isEmpty { Spacer() } else { NoWindowDrag { TabStrip().environmentObject(m) } }
+            if let text = m.status ?? m.note { Text(text).font(.callout).monospacedDigit().foregroundStyle(.secondary).lineLimit(1).fixedSize() }
+            if let stop = m.stop { Button("停止", systemImage: "xmark.circle.fill", action: stop).labelStyle(.iconOnly).buttonStyle(.borderless).foregroundStyle(.secondary).help("停止核对，已查到的会保留") }
+            if !m.tabs.isEmpty {
+                Menu {
+                    Button("文献库") { m.select(nil) }
+                    Divider()
+                    ForEach(m.tabs) { tab in Button(m.title(tab)) { m.select(tab.id) } }
+                } label: { Label("所有标签页", systemImage: "chevron.down").labelStyle(.iconOnly) }
+                    .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).frame(width: TabBar.height, height: TabBar.height).glass(Circle()).help("所有标签页")
+            }
+            Button { m.syncNow() } label: {
+                if m.status == nil { Image(systemName: "arrow.triangle.2.circlepath") } else { ProgressView().controlSize(.small).scaleEffect(0.8) }
+            }.buttonStyle(.plain).frame(width: TabBar.height, height: TabBar.height).glass(Circle()).disabled(m.status != nil).help("WebDAV 同步（⌘S）").accessibilityLabel("同步")
+        }
+        .frame(height: TabBar.height).frame(height: 52)  // the system's toolbar row, which centres the close button
+        .padding(.leading, 94).padding(.trailing, 12)
+        .background(SidebarShade())  // or the sidebar's edge shows through the glass
+    }
+
+    static let height: CGFloat = 36
+}
+
+extension View {
+    @ViewBuilder func glass(_ shape: some Shape) -> some View {
+        if #available(macOS 26, *) { glassEffect(.regular.interactive(), in: shape) } else { background(.regularMaterial, in: shape).overlay { shape.stroke(.quaternary) } }
+    }
+}
+
+/// The sidebar's own colour, so that it and the tab row read as one surface.
+struct SidebarShade: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSVisualEffectView { let v = NSVisualEffectView(); v.material = .sidebar; return v }
+    func updateNSView(_ v: NSVisualEffectView, context: Context) {}
+}
+
+/// An empty toolbar: the system then gives the window its tall top row and places the close button for it.
+struct ToolbarRow: NSViewRepresentable {
+    final class Probe: NSView {
+        override func viewDidMoveToWindow() {
+            guard let window, window.toolbar == nil else { return }
+            window.toolbar = NSToolbar()
+            window.toolbarStyle = .unified
+            window.titlebarSeparatorStyle = .none
+        }
+    }
+    func makeNSView(context: Context) -> Probe { Probe() }
+    func updateNSView(_ v: Probe, context: Context) {}
+}
+
+final class TabDrag: ObservableObject {
+    @Published var id: String?
+    @Published var offset: CGFloat = 0
+    var start = 0
+}
+
+struct TabStrip: View {
+    @EnvironmentObject var m: AppModel
+    @StateObject private var drag = TabDrag()
+    private let library: CGFloat = 40, gap: CGFloat = 2, inset: CGFloat = 4
+
+    var body: some View {
+        GeometryReader { g in
+            let room = g.size.width - library - gap - 2 * inset, count = CGFloat(m.tabs.count)
+            let width = min(220, max(120, room / max(1, count) - gap))
+            HStack(spacing: gap) {
+                TabLabel(title: "文献库", icon: "books.vertical", iconOnly: true, on: m.active == nil, select: { m.select(nil) }).frame(width: library).help("回到文献库（⌘1）")
+                ScrollViewReader { scroll in
+                    ScrollView(.horizontal) {
+                        HStack(spacing: gap) {
+                            ForEach(Array(m.tabs.enumerated()), id: \.element.id) { i, tab in
+                                TabLabel(title: m.title(tab), icon: "doc.text", on: m.active == tab.id, select: { m.select(tab.id) }, close: { m.close(tab.id) })
+                                    .frame(width: width).help(m.title(tab)).id(tab.id)
+                                    .onHover { m.hoveredTab = $0 ? tab.id : m.hoveredTab == tab.id ? nil : m.hoveredTab }
+                                    .contextMenu { menu(tab, i) }
+                                    .offset(x: drag.id == tab.id ? drag.offset : 0).zIndex(drag.id == tab.id ? 1 : 0)
+                                    .simultaneousGesture(reorder(tab, i, width + gap))
+                            }
+                        }
+                    }
+                    .scrollIndicators(.never)
+                    .onChange(of: m.active) { if let id = m.active { scroll.scrollTo(id) } }
+                }
+                .frame(width: max(0, min(room, count * (width + gap)))).clipShape(Capsule())
+            }
+            .padding(inset).glass(Capsule())
+            .onHover { over in NSApp.windows.first { $0.identifier?.rawValue == "main" }?.isMovable = !over }  // a drag here sorts tabs
+            .onDisappear { NSApp.windows.first { $0.identifier?.rawValue == "main" }?.isMovable = true }
+        }
+    }
+
+    @ViewBuilder private func menu(_ tab: ReaderTab, _ i: Int) -> some View {
+        Button("在文献库中显示") { m.showInLibrary(tab) }
+        Divider()
+        Button("移到最前") { m.move(tab.id, to: 0) }.disabled(i == 0)
+        Button("移到最后") { m.move(tab.id, to: m.tabs.count - 1) }.disabled(i == m.tabs.count - 1)
+        Divider()
+        Button("关闭") { m.close(tab.id) }
+        Button("关闭其他标签页") { m.closeOthers(tab.id) }.disabled(m.tabs.count == 1)
+        Button("重新打开关闭的标签页") { m.reopenClosed() }.disabled(m.closed.isEmpty)
+    }
+
+    private func reorder(_ tab: ReaderTab, _ i: Int, _ step: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 6, coordinateSpace: .global)
+            .onChanged { g in
+                if drag.id != tab.id { drag.id = tab.id; drag.start = i }
+                let target = min(m.tabs.count - 1, max(0, drag.start + Int((g.translation.width / step).rounded())))
+                m.move(tab.id, to: target)
+                drag.offset = g.translation.width - CGFloat(target - drag.start) * step
+            }
+            .onEnded { _ in drag.id = nil; drag.offset = 0 }
+    }
+}
+
+final class Hover: ObservableObject { @Published var on = false }
+
+struct TabLabel: View {
+    let title: String, icon: String
+    var iconOnly = false
+    let on: Bool
+    let select: () -> Void
+    var close: (() -> Void)?
+    @StateObject private var hover = Hover()
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Image(systemName: icon).imageScale(iconOnly ? .medium : .small).foregroundStyle(iconOnly && on ? .primary : .secondary)
+            if !iconOnly {
+                Text(title).font(.callout).lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            if let close, on || hover.on {
+                Button("关闭标签页", systemImage: "xmark", action: close).labelStyle(.iconOnly).buttonStyle(.plain).imageScale(.small).foregroundStyle(.secondary)
+            }
+        }
+        .padding(.horizontal, iconOnly ? 0 : 12).frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background { Capsule().fill(on ? .white.opacity(scheme == .dark ? 0.18 : 1) : .primary.opacity(hover.on ? 0.06 : 0)).shadow(color: .black.opacity(on ? 0.12 : 0), radius: 2, y: 0.5) }
+        .contentShape(Rectangle())
+        .onTapGesture(perform: select)
+        .onHover { hover.on = $0 }
+        .accessibilityElement(children: .contain).accessibilityLabel(title).accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton).accessibilityAction(.default, select)
+    }
+}
+
+/// Dragging in the title bar moves the window, except on the tabs in here.
+struct NoWindowDrag<Content: View>: NSViewRepresentable {
+    @ViewBuilder let content: Content
+    final class Host: NSHostingView<Content> { override var mouseDownCanMoveWindow: Bool { false } }
+    func makeNSView(context: Context) -> Host { let v = Host(rootView: content); v.sizingOptions = []; v.safeAreaRegions = []; return v }
+    func updateNSView(_ v: Host, context: Context) { v.rootView = content }
+}
+
+/// Problems stay here until dismissed; nothing covers the page.
+struct Banner: View {
+    @EnvironmentObject var m: AppModel
+    var body: some View {
+        if let text = m.message {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                Text(text).font(.callout).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                Button("关闭提示", systemImage: "xmark") { m.message = nil }.labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 14).padding(.vertical, 8).background(.orange.opacity(0.12))
+            Divider()
+        }
+    }
+}
+
+struct Reader: View {
+    @EnvironmentObject var m: AppModel
+    @AppStorage("readerInfo") private var showInfo = false
+    let tab: ReaderTab
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Banner()
+            ReaderTools(pdf: m.pdf, showInfo: $showInfo)
+            Divider()
+            HStack(spacing: 0) {
+                if m.pdf.file != nil {
+                    PDFPane(session: m.pdf).id(ObjectIdentifier(m.pdf.view))
+                        .translationPresentation(isPresented: $m.translating, text: m.translationText, attachmentAnchor: .rect(.rect(m.translationAnchor)), arrowEdge: .bottom)
+                } else {
+                    ContentUnavailableView("打不开这个 PDF", systemImage: "doc.questionmark").frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                if showInfo, let item = m.library.items[tab.item] {
+                    Divider()
+                    InfoPage(item: item).id(item.id).frame(width: 360)
+                }
+            }
+        }
+    }
+}
+
+struct ReaderTools: View {
+    @ObservedObject var pdf: PDFSession
+    @EnvironmentObject var m: AppModel
+    @Binding var showInfo: Bool
+
+    var body: some View {
+        HStack(spacing: 14) {
+            Button("缩小", systemImage: "minus.magnifyingglass") { pdf.view.zoomOut(nil) }.help("缩小")
+            Button("放大", systemImage: "plus.magnifyingglass") { pdf.view.zoomIn(nil) }.help("放大")
+            Divider().frame(height: 16)
+            Button("高亮", systemImage: "highlighter") { pdf.highlight() }.help("高亮所选文字（⇧⌘H）")
+            Button("移除高亮", systemImage: "eraser") { pdf.removeHighlight() }.help("移除所选文字上的高亮")
+            Button("翻译", systemImage: "translate") { m.translatePDF() }.help("翻译所选文字，没有选中时翻译本页（⌃⌘T）")
+            Spacer()
+            BarField(prompt: "在 PDF 中查找", text: $pdf.query).onSubmit { pdf.findNext() }.frame(width: 220)
+            Button("信息和笔记", systemImage: "sidebar.right") { showInfo.toggle() }.help(showInfo ? "隐藏信息和笔记" : "显示信息和笔记")
+        }
+        .labelStyle(.iconOnly).buttonStyle(.borderless).imageScale(.large)
+        .padding(.horizontal, 14).frame(height: 40)
+    }
+}

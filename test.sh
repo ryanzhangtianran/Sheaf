@@ -1,6 +1,6 @@
 #!/bin/zsh
 # Runs every check at once against a throwaway WebDAV server (macOS's own Apache) on localhost.
-# "live" uses arXiv and Crossref; "zotero" reads ~/Zotero into a temporary folder and is skipped without it.
+# "live" uses arXiv and Crossref, "published" also Semantic Scholar and OpenReview; "zotero" reads ~/Zotero into a temporary folder and is skipped without it.
 cd "${0:A:h}"
 swift build --product Check > .build/check.log 2>&1 || { grep error: .build/check.log; exit 1; }
 bin="$(swift build --show-bin-path)/Check"
@@ -43,6 +43,7 @@ run() { "$bin" "$@" > $t/$1.log 2>&1 && echo "PASS $1" > $t/$1.result || echo "F
   run core &
   run webdav http://127.0.0.1:$port/ test $pass $t/dav &
   run live &
+  run published &
   [[ -f ~/Zotero/zotero.sqlite ]] && run zotero ~/Zotero &
   wait
 )

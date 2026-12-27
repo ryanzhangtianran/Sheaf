@@ -4,7 +4,6 @@ import Security
 import SwiftUI
 
 enum Place: Hashable { case all, collection(String), search }
-enum Tab: String, CaseIterable { case info = "信息", pdf = "PDF" }
 
 @MainActor
 final class AppModel: ObservableObject {
@@ -12,10 +11,15 @@ final class AppModel: ObservableObject {
     let pdf: PDFSession
 
     @Published var place: Place? = .all { didSet { selection = [] } }
-    @Published var selection: Set<String> = [] { didSet { showPDF() } }
-    @Published var tab = Tab.info { didSet { showPDF() } }
+    @Published var selection: Set<String> = []
+    /// Open PDFs, see Tabs.swift. `active` is nil when the library is in front.
+    @Published var tabs: [ReaderTab] = [] { didSet { UserDefaults.standard.set(try? JSONEncoder().encode(tabs), forKey: "tabs") } }
+    @Published var active: String? { didSet { UserDefaults.standard.set(active, forKey: "activeTab") } }
+    var previous: String?
+    var closed: [(ReaderTab, Int)] = []
+    var hoveredTab: String?
     @Published var filter = ""
-    @Published var order = [KeyPathComparator(\Item.added, order: .reverse)]
+    @Published var sort = [KeyPathComparator(\Item.added, order: .reverse)]  // set by clicking a column
 
     @Published var source = Source.arxiv { didSet { hits = []; total = 0 } }
     @Published var query = ""
@@ -23,13 +27,20 @@ final class AppModel: ObservableObject {
     @Published var total = 0
     @Published var hitID: String?
 
-    /// What is running now, shown in the toolbar. One job at a time.
+    /// What is running now, shown next to the tabs. One job at a time.
     @Published var status: String?
-    @Published var message: String?
+    /// Set while the running job may be stopped halfway.
+    @Published private(set) var stop: (() -> Void)?
+    /// When each entry was last looked up online.
+    @Published private(set) var checked = UserDefaults.standard.dictionary(forKey: "checked") as? [String: Date] ?? [:]
+    @Published var message: String?  // a problem, shown above the page until dismissed
+    @Published var note: String?  // a result worth a glance, shown next to the tabs for a few seconds
     @Published var manyDeletions: ManyDeletions?
     @Published var confirmDelete = false
     @Published var translating = false
     @Published private(set) var translationText = ""
+    /// Where the translation of PDF text points, in the PDF view.
+    @Published private(set) var translationAnchor = CGRect.zero
     private var forward: Set<AnyCancellable> = []
 
     init() {
@@ -43,35 +54,54 @@ final class AppModel: ObservableObject {
         library.hasUnsavedEdits = { [pdf] in pdf.hasUnsavedEdits($0) }
         library.didReplace = { [pdf] in pdf.fileWasReplaced($0) }
         pdf.onError = { [weak self] in self?.message = $0.localizedDescription }
-        library.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }.store(in: &forward)
+        library.objectWillChange.sink { [weak self] in
+            self?.objectWillChange.send()
+            DispatchQueue.main.async { self?.dropStaleTabs() }  // after the change
+        }.store(in: &forward)
         pdf.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }.store(in: &forward)
         if !library.unreadable.isEmpty { message = "有 \(library.unreadable.count) 个条目文件无法读取，已原样保留：\(library.unreadable.prefix(5).joined(separator: ", "))" }
+        // Tabs come back as they were left.
+        let front = UserDefaults.standard.string(forKey: "activeTab")
+        tabs = (UserDefaults.standard.data(forKey: "tabs").flatMap { try? JSONDecoder().decode([ReaderTab].self, from: $0) } ?? []).filter { file($0) != nil }
+        select(front)
     }
 
     var rows: [Item] {
         library.items.values.filter { item in
             if case .collection(let path) = place, !item.collections.contains(where: { $0 == path || $0.hasPrefix(path + "/") }) { return false }
             return filter.isEmpty || item.matches(filter)
-        }.sorted(using: order)
+        }.sorted(using: sort + [KeyPathComparator(\.added, order: .reverse), KeyPathComparator(\.id)])
     }
 
-    var collections: [String] {
-        var all = Set<String>()
-        for path in library.items.values.flatMap(\.collections) {
-            let parts = path.components(separatedBy: "/")
-            for n in 1...parts.count { all.insert(parts.prefix(n).joined(separator: "/")) }
+    var placeName: String {
+        switch place {
+        case .search: "在线检索"
+        case .collection(let path): path.components(separatedBy: "/").last!
+        default: "全部文献"
         }
-        return all.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+
+    /// Every collection and its parents, with the number of entries in it.
+    var collectionCounts: [String: Int] {
+        var counts: [String: Int] = [:]
+        for item in library.items.values {
+            var paths = Set<String>()
+            for path in item.collections {
+                let parts = path.components(separatedBy: "/")
+                for n in 1...parts.count { paths.insert(parts.prefix(n).joined(separator: "/")) }
+            }
+            for path in paths { counts[path, default: 0] += 1 }
+        }
+        return counts
     }
 
     var current: Item? { selection.count == 1 ? library.items[selection.first!] : nil }
     var selected: [Item] { rows.filter { selection.contains($0.id) } }
     var hit: Hit? { hits.first { $0.id == hitID } }
 
-    private func showPDF() {
-        guard tab == .pdf, let item = current else { return pdf.show(nil) }
-        if let open = pdf.file, item.files.contains(open) { return }
-        pdf.show(item.files.first)
+    func flash(_ text: String) {
+        note = text
+        Task { try? await Task.sleep(for: .seconds(8)); if self.note == text { self.note = nil } }
     }
 
     func attempt(_ work: () throws -> Void) { do { try work() } catch { message = error.localizedDescription } }
@@ -83,18 +113,26 @@ final class AppModel: ObservableObject {
     }
 
     func translate(_ text: String) {
-        guard !text.isEmpty else { message = "这里没有可翻译的文字（扫描版 PDF 没有文字层）"; return }
+        guard !text.isEmpty else { return flash("这里没有可翻译的文字") }
         translationText = text
         translating = true
     }
 
-    func run(_ label: String, _ work: @escaping () async throws -> Void) {
+    func translatePDF() {
+        translationAnchor = pdf.selectionRect
+        translate(pdf.textToTranslate)
+    }
+
+    func run(_ label: String, stoppable: Bool = false, _ work: @escaping () async throws -> Void) {
         guard status == nil else { return }
         status = label
-        Task {
-            do { try await work() } catch let e as ManyDeletions { manyDeletions = e } catch { message = error.localizedDescription }
+        message = nil
+        let task = Task {
+            do { try await work() } catch let e as ManyDeletions { manyDeletions = e } catch { if !Task.isCancelled { message = error.localizedDescription } }
             status = nil
+            stop = nil
         }
+        if stoppable { stop = { task.cancel() } }
     }
 
     // MARK: jobs
@@ -109,7 +147,7 @@ final class AppModel: ObservableObject {
             var seen = known
             self.hits = (more ? self.hits : []) + found.hits.filter { seen.insert($0.id).inserted }
             self.total = found.total
-            if found.hits.isEmpty { self.message = "没有找到结果" }
+            if found.hits.isEmpty { self.flash("没有找到结果") }
         }
     }
 
@@ -136,7 +174,6 @@ final class AppModel: ObservableObject {
                 try library.attach(url, name: url.lastPathComponent, to: item.id)
             }
         }
-        showPDF()
     }
 
     func importFromZotero() {
@@ -152,10 +189,8 @@ final class AppModel: ObservableObject {
         run("正在从 Zotero 导入…") { [folder, root = library.root] in
             defer { try? self.library.reload() }
             let r = try await Task.detached { try importZotero(from: folder, into: root) }.value
-            var lines = ["导入 \(r.items) 个条目、\(r.pdfs) 个 PDF、\(r.annotations) 条批注。Zotero 里的数据没有改动。"]
-            if r.skippedExisting > 0 { lines.append("已有的 \(r.skippedExisting) 个条目没有覆盖。") }
-            if !r.problems.isEmpty { lines.append("需要留意（\(r.problems.count)）：\n" + r.problems.prefix(8).joined(separator: "\n")) }
-            self.message = lines.joined(separator: "\n\n")
+            let missing = r.problems.filter { $0.hasPrefix("本机没有这个 PDF") }.count, other = r.problems.count - missing
+            self.flash(r.items == 0 ? "Zotero 里没有新文献" : "导入 \(r.items) 篇、\(r.pdfs) 个 PDF" + (missing > 0 ? "，\(missing) 个本机没有" : "") + (other > 0 ? "，\(other) 处不完整" : ""))
         }
     }
 
@@ -164,13 +199,42 @@ final class AppModel: ObservableObject {
         let d = UserDefaults.standard
         guard let server = d.string(forKey: "davServer"), !server.isEmpty else { message = "请先在“设置”（⌘,）里填写 WebDAV 地址"; return }
         run("正在连接 WebDAV…") {
-            let dav = try WebDAV(server: server, user: d.string(forKey: "davUser") ?? "", password: Keychain.read() ?? "")
+            let dav = try WebDAV(server: server, user: d.string(forKey: "davUser") ?? "", password: Keychain.read())
             defer { dav.close() }
             let r = try await sync(self.library, with: dav, allowManyDeletions: allowManyDeletions) { self.status = $0 }
-            var text = "上传 \(r.uploaded)，下载 \(r.downloaded)，服务器删除 \(r.deletedOnServer)，本机移到废纸篓 \(r.movedToTrash)。"
-            if r.conflicts > 0 { text += "\n\n两边都改过的有 \(r.conflicts) 个：已采用服务器版本，本机版本保存在 \(self.library.url("conflicts").path)。" }
-            if r.skipped > 0 { text += "\n\n跳过 \(r.skipped) 个，下次同步会再试。" }
-            self.message = "同步完成\n\n" + text
+            let done = [("上传", r.uploaded), ("下载", r.downloaded), ("服务器删除", r.deletedOnServer), ("本机移到废纸篓", r.movedToTrash)].filter { $0.1 > 0 }.map { "\($0.0) \($0.1)" }
+            self.flash(done.isEmpty ? "已是最新" : "已同步：" + done.joined(separator: "，"))
+            var problems: [String] = []
+            if r.conflicts > 0 { problems.append("两边都改过的有 \(r.conflicts) 个：已采用服务器版本，本机版本保存在 \(self.library.url("conflicts").path)。") }
+            if r.skipped > 0 { problems.append("跳过 \(r.skipped) 个，下次同步会再试。") }
+            self.message = problems.isEmpty ? nil : problems.joined(separator: "\n")
+        }
+    }
+
+    /// Several selected entries, or everything in the list.
+    var batch: [Item] { selection.count > 1 ? selected : rows }
+
+    /// Results are saved as they arrive, so stopping halfway loses nothing.
+    func checkPublished(_ items: [Item]) {
+        let todo = items.count == 1 ? items : items.filter { !$0.isPublished }
+        guard !todo.isEmpty else { return flash("这些文章都已经核对到正式发表的版本") }
+        let known = items.filter { $0.published != nil }.count
+        run("正在核对录用…", stoppable: true) {
+            var done = 0
+            defer {
+                UserDefaults.standard.set(self.checked, forKey: "checked")
+                let found = items.filter { self.library.items[$0.id]?.published != nil }.count
+                if items.count == 1 { self.flash(found == 1 ? "已正式发表" : "没有查到录用记录") }
+                else { self.flash("\(items.count) 篇里有 \(found) 篇已录用" + (found > known ? "，新查到 \(found - known) 篇" : "") + (done < todo.count ? "，还有 \(todo.count - done) 篇没核对" : "")) }
+            }
+            try await Search.shared.publications(of: todo) { results in
+                for (id, found) in results {
+                    if let found { self.edit(id) { $0.published = found } }
+                    self.checked[id] = Date()
+                }
+                done += results.count
+                self.status = "正在核对录用 \(done)/\(todo.count)"
+            }
         }
     }
 
@@ -180,32 +244,40 @@ final class AppModel: ObservableObject {
         for item in doomed { attempt { try library.delete(item) } }
     }
 
-    func copyBibTeX() {
+    func copyBibTeX(_ items: [Item], preprint: Bool = false) {
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(bibtex(selected), forType: .string)
+        NSPasteboard.general.setString(bibtex(items, preprint: preprint), forType: .string)
+        flash("已复制 BibTeX")
     }
 
-    func exportBibTeX() {
+    func exportBibTeX(_ items: [Item]) {
         let panel = NSSavePanel()
         panel.nameFieldStringValue = "references.bib"
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        attempt { try bibtex(selection.isEmpty ? rows : selected).write(to: url, atomically: true, encoding: .utf8) }
+        attempt { try bibtex(items).write(to: url, atomically: true, encoding: .utf8) }
+        let formal = items.filter { $0.published != nil }.count
+        flash("已导出 \(items.count) 篇" + (formal > 0 ? "，其中 \(formal) 篇用正式发表版" : ""))
     }
 }
 
 enum Keychain {
     private static let query: [CFString: Any] = [kSecClass: kSecClassGenericPassword, kSecAttrService: "PaperLite WebDAV", kSecAttrAccount: "webdav"]
 
-    static func read() -> String? {
+    /// "" when none was saved. The keychain can refuse a password that another build of the app saved; that must not look like "no password".
+    static func read() throws -> String {
         var out: CFTypeRef?
-        let q = query.merging([kSecReturnData: true]) { $1 }
-        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let data = out as? Data else { return nil }
-        return String(data: data, encoding: .utf8)
+        let code = SecItemCopyMatching(query.merging([kSecReturnData: true]) { $1 } as CFDictionary, &out)
+        if code == errSecItemNotFound { return "" }
+        guard code == errSecSuccess, let data = out as? Data else { throw Failure("系统钥匙串没有让 PaperLite 读取保存的密码（\(code)）。请在“设置”（⌘,）里重新填一次密码。") }
+        return String(decoding: data, as: UTF8.self)
     }
 
     static func write(_ password: String) throws {
-        SecItemDelete(query as CFDictionary)
+        // SecItemDelete cannot remove an item that another build of the app saved; this can.
+        var old: CFTypeRef?
+        if SecItemCopyMatching(query.merging([kSecReturnRef: true]) { $1 } as CFDictionary, &old) == errSecSuccess, let old { SecKeychainItemDelete(old as! SecKeychainItem) }
         let code = SecItemAdd(query.merging([kSecValueData: Data(password.utf8)]) { $1 } as CFDictionary, nil)
         guard code == errSecSuccess else { throw Failure("密码没能存进钥匙串（\(code)）") }
+        guard (try? read()) == password else { throw Failure("密码存进了钥匙串，但读不回来。请退出 PaperLite 再打开，重新填一次。") }
     }
 }

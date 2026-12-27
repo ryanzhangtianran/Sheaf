@@ -122,7 +122,7 @@ public final class WebDAV: NSObject, URLSessionTaskDelegate, @unchecked Sendable
     private func failure(_ code: Int, _ action: String) -> Failure {
         switch code {
         case 401, 403: return Failure("WebDAV 登录失败或没有权限（\(code)）")
-        case 404, 409: return Failure("WebDAV 地址不存在，请检查网址（\(code)）")
+        case 404, 409: return Failure("WebDAV 地址不存在，请检查网址（\(code)）。如果填的是 Zotero 里的地址，试试在末尾加上 /zotero")
         case 429, 503: return Failure("服务器限制了请求频率，过一会儿再同步即可接着传（\(code)）")
         case 507: return Failure("WebDAV 空间不足")
         default: return Failure("\(action)失败（\(code)）")

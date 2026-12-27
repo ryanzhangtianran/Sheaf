@@ -30,6 +30,8 @@ public struct Item: Codable, Hashable, Identifiable {
     public var collections: [String] = []
     public var notes = ""
     public var files: [PDFFile] = []
+    /// Found by the online check, see Published.swift.
+    public var published: Publication?
     public var added = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
     public init() {}
 

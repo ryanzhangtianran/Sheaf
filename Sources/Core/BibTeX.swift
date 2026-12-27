@@ -1,8 +1,9 @@
 import Foundation
 
-public func bibtex(_ items: [Item]) -> String {
+/// Cites the formal publication where one is known. `preprint` keeps to the entry itself.
+public func bibtex(_ items: [Item], preprint: Bool = false) -> String {
     var used = Set<String>()
-    return items.map { item in
+    return items.map { preprint ? $0 : $0.citable }.map { item in
         func ascii(_ s: String) -> String {
             let latin = s.applyingTransform(.toLatin, reverse: false)?.applyingTransform(.stripDiacritics, reverse: false) ?? s
             return latin.lowercased().filter { $0.isASCII && ($0.isLetter || $0.isNumber) }

@@ -19,43 +19,28 @@ private struct SyncState: Codable {
 /// Compares each file with what both sides held after the last sync. Nothing is lost: a conflicting local copy goes to
 /// `conflicts/`, a file deleted elsewhere goes to the Trash, and an edit always beats a deletion.
 public func sync(_ library: Library, with dav: WebDAV, allowManyDeletions: Bool = false, progress: @escaping @MainActor (String) -> Void = { _ in }) async throws -> SyncReport {
-    let stateURL = library.url("sync.json")
-    let server = dav.base.absoluteString
-    var state = (try? JSONDecoder().decode(SyncState.self, from: Data(contentsOf: stateURL))) ?? SyncState(server: server)
-    if state.server != server { state = SyncState(server: server) }
+    try await Syncer(library, dav).run(allowManyDeletions, progress)
+}
+
+/// One sync. As an actor it can wait for several transfers at once while its bookkeeping stays one step at a time.
+private actor Syncer {
+    let library: Library, dav: WebDAV, stateURL: URL
+    var state: SyncState
     var report = SyncReport()
 
-    try await dav.prepare()
-    var remote = try await dav.list()
+    init(_ library: Library, _ dav: WebDAV) {
+        (self.library, self.dav, stateURL) = (library, dav, library.url("sync.json"))
+        let server = dav.base.absoluteString
+        let saved = try? JSONDecoder().decode(SyncState.self, from: Data(contentsOf: stateURL))
+        state = saved?.server == server ? saved! : SyncState(server: server)
+    }
 
     func stat(_ path: String) throws -> (size: Int, modified: Double) {
         let a = try FileManager.default.attributesOfItem(atPath: library.url(path).path)
         return (a[.size] as? Int ?? 0, (a[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0)
     }
-    var local: [String: String] = [:]
-    for folder in Layout.folders {
-        for name in try FileManager.default.contentsOfDirectory(atPath: library.url(folder).path) {
-            let path = "\(folder)/\(name)"
-            guard Layout.isValid(path) else { continue }
-            let s = try stat(path)
-            if let e = state.entries[path], e.size == s.size, e.modified == s.modified { local[path] = e.sha }
-            else { local[path] = try Layout.sha(library.url(path)) }
-        }
-    }
-
-    // Some servers cut long listings short, so check a missing file by name before believing it was deleted.
-    for path in state.entries.keys where remote[path] == nil && local[path] != nil { remote[path] = try await dav.tag(path) }
-
-    let known = state.entries
-    let trashing = known.filter { remote[$0.key] == nil && local[$0.key] == $0.value.sha }.count
-    let deleting = known.filter { local[$0.key] == nil && remote[$0.key] != nil && WebDAV.same(remote[$0.key], $0.value.tag) }.count
-    let gone = trashing + deleting
-    if !allowManyDeletions, gone > 1, gone == known.count || (gone >= 5 && gone * 3 >= known.count) {
-        throw ManyDeletions(local: trashing, remote: deleting)
-    }
 
     func saveState() throws { try JSONEncoder().encode(state).write(to: stateURL, options: .atomic) }
-    defer { try? saveState() }
 
     func record(_ path: String, _ sha: String, _ tag: String) throws {
         let s = try stat(path)
@@ -94,14 +79,70 @@ public func sync(_ library: Library, with dav: WebDAV, allowManyDeletions: Bool 
         if conflict { report.conflicts += 1 } else { report.downloaded += 1 }
     }
 
-    // "files/" sorts before "items/", so a PDF is always there before the entry that names it.
-    let paths = Set(local.keys).union(remote.keys).union(known.keys).sorted()
-    for (n, path) in paths.enumerated() {
+    func run(_ allowManyDeletions: Bool, _ progress: @escaping @MainActor (String) -> Void) async throws -> SyncReport {
+        try await dav.prepare()
+        var remote = try await dav.list()
+
+        var local: [String: String] = [:]
+        for folder in Layout.folders {
+            for name in try FileManager.default.contentsOfDirectory(atPath: library.url(folder).path) {
+                let path = "\(folder)/\(name)"
+                guard Layout.isValid(path) else { continue }
+                let s = try stat(path)
+                if let e = state.entries[path], e.size == s.size, e.modified == s.modified { local[path] = e.sha }
+                else { local[path] = try Layout.sha(library.url(path)) }
+            }
+        }
+
+        // Some servers cut long listings short, so check a missing file by name before believing it was deleted.
+        for path in state.entries.keys where remote[path] == nil && local[path] != nil { remote[path] = try await dav.tag(path) }
+
+        let known = state.entries
+        let trashing = known.filter { remote[$0.key] == nil && local[$0.key] == $0.value.sha }.count
+        let deleting = known.filter { local[$0.key] == nil && remote[$0.key] != nil && WebDAV.same(remote[$0.key], $0.value.tag) }.count
+        let gone = trashing + deleting
+        if !allowManyDeletions, gone > 1, gone == known.count || (gone >= 5 && gone * 3 >= known.count) {
+            throw ManyDeletions(local: trashing, remote: deleting)
+        }
+
+        defer { try? saveState() }
+        let paths = Set(local.keys).union(remote.keys).union(known.keys).sorted()
+        var done = 0
+        // All PDFs first, so a PDF is always there before the entry that names it.
+        for folder in Layout.folders {
+            var waiting = paths.filter { $0.hasPrefix(folder + "/") }[...]
+            try await withThrowingTaskGroup(of: Void.self) { group in
+                func startNext() {
+                    guard let path = waiting.popFirst() else { return }
+                    let (mine, theirs) = (local[path], remote[path])
+                    group.addTask { try await self.settle(path, mine, theirs) }
+                }
+                for _ in 0..<Self.transfers { startNext() }
+                while try await group.next() != nil {
+                    done += 1
+                    if done % 20 == 0 { try saveState() }
+                    await progress("正在同步 \(done)/\(paths.count)")
+                    startNext()
+                }
+            }
+        }
+
+        // shortcut: fills tags the server left out of its PUT replies; an edit made elsewhere within these seconds would be missed until its next change
+        if state.entries.values.contains(where: { $0.tag.isEmpty }) {
+            let now = try await dav.list()
+            for (path, e) in state.entries where e.tag.isEmpty { state.entries[path]?.tag = now[path] ?? "" }
+        }
+        try saveState()
+        return report
+    }
+
+    /// Few enough not to trip the limits of shared servers.
+    static let transfers = 4
+
+    func settle(_ path: String, _ mine: String?, _ theirs: String?) async throws {
         try Task.checkCancellation()
-        if n % 20 == 19 { try saveState() }
-        await progress("正在同步 \(n + 1)/\(paths.count)")
-        let last = known[path]
-        switch (local[path], remote[path]) {
+        let last = state.entries[path]
+        switch (mine, theirs) {
         case (nil, nil):
             state.entries[path] = nil
         case (let mine?, nil):
@@ -118,12 +159,4 @@ public func sync(_ library: Library, with dav: WebDAV, allowManyDeletions: Bool 
             else if mine != last?.sha { try await push(path, replacing: theirs) }
         }
     }
-
-    // shortcut: fills tags the server left out of its PUT replies; an edit made elsewhere within these seconds would be missed until its next change
-    if state.entries.values.contains(where: { $0.tag.isEmpty }) {
-        let now = try await dav.list()
-        for (path, e) in state.entries where e.tag.isEmpty { state.entries[path]?.tag = now[path] ?? "" }
-    }
-    try saveState()
-    return report
 }

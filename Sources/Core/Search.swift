@@ -12,7 +12,7 @@ public struct Hit: Identifiable {
 public actor Search {
     public static let shared = Search()
     public static let pageSize = 25
-    private var nextArxivCall = Date.distantPast
+    private var nextCall: [String: Date] = [:]
 
     public func run(_ source: Source, _ query: String, start: Int = 0) async throws -> (hits: [Hit], total: Int) {
         let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -24,7 +24,7 @@ public actor Search {
 
     /// Downloads to a temporary file that the caller deletes.
     public func downloadPDF(_ url: URL) async throws -> URL {
-        try await waitForArxiv()
+        try await wait(for: "export.arxiv.org", 3)
         let (temp, response) = try await URLSession.shared.download(for: request(url))
         try check(response)
         guard Layout.isPDF(temp) else { try? FileManager.default.removeItem(at: temp); throw Failure("服务器返回的不是 PDF") }
@@ -32,18 +32,35 @@ public actor Search {
     }
 
     private func arxiv(_ url: URL) async throws -> Data {
-        try await waitForArxiv()
+        try await wait(for: "export.arxiv.org", 3)
         return try await fetch(url)
     }
 
-    /// arXiv's terms allow one request every three seconds.
-    private func waitForArxiv() async throws {
-        let at = max(Date(), nextArxivCall)
-        nextArxivCall = at.addingTimeInterval(3)
+    /// Spaces out calls to one server. arXiv's terms allow one request every three seconds.
+    private func wait(for host: String, _ seconds: Double) async throws {
+        let at = max(Date(), nextCall[host] ?? .distantPast)
+        nextCall[host] = at.addingTimeInterval(seconds)
         try await Task.sleep(for: .seconds(max(0, at.timeIntervalSinceNow)))
     }
 
-    private func request(_ url: URL) -> URLRequest {
+    /// For long jobs: keeps to the pace, and waits when the server still says it is busy.
+    func patient(_ r: URLRequest, every seconds: Double) async throws -> Data {
+        for attempt in 1... {
+            try await wait(for: r.url!.host!, seconds)
+            let (data, response) = try await URLSession.shared.data(for: r)
+            let http = response as? HTTPURLResponse
+            if attempt < 6, http?.statusCode == 429 || http?.statusCode == 503 {
+                let asked = http?.value(forHTTPHeaderField: "Retry-After").flatMap(Double.init) ?? 0
+                try await Task.sleep(for: .seconds(min(60, max(asked, Double(attempt) * 3))))
+                continue
+            }
+            try check(response)
+            return data
+        }
+        fatalError("unreachable")
+    }
+
+    func request(_ url: URL) -> URLRequest {
         var r = URLRequest(url: url, timeoutInterval: 60)
         r.setValue("PaperLite/0.1", forHTTPHeaderField: "User-Agent")
         return r
@@ -131,11 +148,13 @@ public func parseCrossref(_ data: Data) throws -> (hits: [Hit], total: Int) {
     let m = try JSONDecoder().decode(Reply.self, from: data).message
     return (m.items.map { w in
         var item = Item()
-        item.type = w.type == "proceedings-article" ? "conferencePaper" : "journalArticle"
+        // Springer books of proceedings have the series first and the conference last.
+        let container = plainText((w.type == "book-chapter" ? w.container?.last : w.container?.first) ?? "")
+        item.type = w.type == "posted-content" ? "preprint" : w.type == "proceedings-article" || w.type == "book-chapter" ? "conferencePaper" : "journalArticle"
         item.title = plainText(w.title?.first ?? "（无标题）")
         item.creators = (w.author ?? []).map { Creator(first: $0.given ?? "", last: $0.family ?? $0.name ?? "") }
         item.date = (w.issued?.parts.first ?? []).compactMap { $0 }.map { String(format: "%02d", $0) }.joined(separator: "-")
-        item.venue = plainText(w.container?.first ?? "")
+        item.venue = container
         item.volume = w.volume ?? ""
         item.issue = w.issue ?? ""
         item.pages = w.page ?? ""
