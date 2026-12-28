@@ -1,4 +1,5 @@
 .build/
 Sheaf.app/
 PaperLite.app/
+*.dmg
 .DS_Store

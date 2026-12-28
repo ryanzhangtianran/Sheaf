@@ -103,8 +103,8 @@ struct TabBar: View {
     var body: some View {
         HStack(spacing: 8) {
             if m.tabs.isEmpty { Spacer() } else { NoWindowDrag { TabStrip().environmentObject(m) } }
-            if let text = m.status ?? m.note { Text(text).font(.callout).monospacedDigit().foregroundStyle(.secondary).lineLimit(1).fixedSize() }
-            if let stop = m.stop { Button("停止", systemImage: "xmark.circle.fill", action: stop).labelStyle(.iconOnly).buttonStyle(.borderless).foregroundStyle(.secondary).help("停止核对，已查到的会保留") }
+            if let text = m.status ?? m.note ?? m.checking { Text(text).font(.callout).monospacedDigit().foregroundStyle(.secondary).lineLimit(1).fixedSize() }
+            if let stop = m.stop { Button("停止", systemImage: "xmark.circle.fill", action: stop).labelStyle(.iconOnly).buttonStyle(.borderless).foregroundStyle(.secondary).help("停止，已查到的会保留") }
             if !m.tabs.isEmpty {
                 Menu {
                     Button("文献库") { m.select(nil) }

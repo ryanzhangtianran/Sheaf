@@ -18,7 +18,11 @@ final class AppModel: ObservableObject {
     var previous: String?
     var closed: [(ReaderTab, Int)] = []
     var hoveredTab: String?
-    @Published var filter = "" { didSet { sorted = nil } }
+    @Published var filter = "" { didSet { sorted = nil; searchPDFs() } }
+    /// Whether the filter also looks at the text of the PDFs, and the PDFs it found there.
+    @Published var inPDFs = UserDefaults.standard.bool(forKey: "searchPDFs") { didSet { UserDefaults.standard.set(inPDFs, forKey: "searchPDFs"); searchPDFs() } }
+    @Published private var foundPDFs: Set<String> = [] { didSet { sorted = nil } }
+    private var searching: Task<Void, Never>?
     @Published var sort = [KeyPathComparator(\Item.added, order: .reverse)] { didSet { sorted = nil } }  // set by clicking a column
     /// `rows`, kept until something it depends on changes: every redraw asks for it.
     private var sorted: [Item]?
@@ -34,7 +38,9 @@ final class AppModel: ObservableObject {
     /// Set while the running job may be stopped halfway.
     @Published private(set) var stop: (() -> Void)?
     /// When each entry was last looked up online.
-    @Published private(set) var checked = UserDefaults.standard.dictionary(forKey: "checked") as? [String: Date] ?? [:]
+    @Published private(set) var checked = UserDefaults.standard.dictionary(forKey: "checked") as? [String: Date] ?? [:] { didSet { UserDefaults.standard.set(checked, forKey: "checked") } }
+    /// How far the check that runs by itself is.
+    @Published private(set) var checking: String?
     @Published private(set) var lastSync = UserDefaults.standard.object(forKey: "lastSync") as? Date { didSet { UserDefaults.standard.set(lastSync, forKey: "lastSync") } }
     @Published var message: String?  // a problem, shown above the page until dismissed
     @Published var note: String?  // a result worth a glance, shown next to the tabs for a few seconds
@@ -82,7 +88,7 @@ final class AppModel: ObservableObject {
         if let sorted { return sorted }
         let rows = library.items.values.filter { item in
             if case .collection(let path) = place, !item.collections.contains(where: { $0 == path || $0.hasPrefix(path + "/") }) { return false }
-            return filter.isEmpty || item.matches(filter)
+            return filter.isEmpty || item.matches(filter) || item.files.contains { foundPDFs.contains($0.id) }
         }.sorted(using: sort + [KeyPathComparator(\.added, order: .reverse), KeyPathComparator(\.id)])
         sorted = rows
         return rows
@@ -149,6 +155,19 @@ final class AppModel: ObservableObject {
         if stoppable { stop = { task.cancel() } }
     }
 
+    private func searchPDFs() {
+        searching?.cancel()
+        guard inPDFs, !filter.isEmpty else { if !foundPDFs.isEmpty { foundPDFs = [] }; return }
+        searching = Task { [filter, folder = library.url("files")] in
+            try? await Task.sleep(for: .milliseconds(200))  // while typing
+            guard !Task.isCancelled else { return }
+            let found = await Task.detached { pdfs(in: folder, containing: filter) }.value
+            guard !Task.isCancelled else { return }
+            foundPDFs = found ?? []
+            if found == nil, library.items.values.contains(where: { !$0.files.isEmpty }) { flash("聚焦（Spotlight）还没有索引这些 PDF，暂时搜不到全文") }
+        }
+    }
+
     // MARK: jobs
 
     func search(more: Bool = false) {
@@ -168,6 +187,7 @@ final class AppModel: ObservableObject {
     func add(_ hit: Hit) {
         guard library.existing(hit.item) == nil else { return }
         run("正在导入…") {
+            defer { self.checkByItself() }
             try self.library.save(hit.item)
             try await self.fetchPDF(hit.item)
         }
@@ -184,8 +204,9 @@ final class AppModel: ObservableObject {
         try library.attach(temp, name: "\(item.arxiv.replacingOccurrences(of: "/", with: "-")).pdf", to: item.id)
     }
 
-    /// Attaches to `id`, or makes one new entry per PDF.
+    /// Attaches to `id`, or makes one new entry per PDF and looks up what it is.
     func addPDFs(_ urls: [URL], to id: String? = nil) {
+        var new: [String] = []
         for url in urls {
             attempt {
                 if let id { return try library.attach(url, name: url.lastPathComponent, to: id) }
@@ -194,7 +215,35 @@ final class AppModel: ObservableObject {
                 item.title = url.deletingPathExtension().lastPathComponent
                 try library.save(item)
                 try library.attach(url, name: url.lastPathComponent, to: item.id)
+                new.append(item.id)
             }
+        }
+        guard !new.isEmpty else { return }
+        Task {
+            while status != nil { try? await Task.sleep(for: .milliseconds(300)) }  // another job may be running
+            identify(new.compactMap { library.items[$0] })
+        }
+    }
+
+    /// Fills in title, authors and so on from the arXiv number, DOI or title in the PDF.
+    func identify(_ items: [Item]) {
+        let todo = items.filter(\.isUnidentified)
+        guard !todo.isEmpty else { return }
+        run("正在识别 PDF…", stoppable: true) { [library] in
+            defer { self.checkByItself() }
+            let known = await Task.detached { Dictionary(uniqueKeysWithValues: todo.map { item in (item.id, autoreleasepool { clues(in: library.url(item.files[0]), name: item.files[0].name) }) }) }.value
+            var found: [String: Item] = [:], done = 0
+            let failed = try await Search.shared.identify(known) { id, item in
+                done += 1
+                self.status = "正在识别 PDF \(done)/\(todo.count)"
+                guard let item else { return }
+                found[id] = item
+                if self.current?.id == id { EditField.endEditing() }  // or the next keystroke would bring the old text back
+                self.edit(id) { $0.complete(from: item) }
+            }
+            let twice = found.filter { id, item in library.items.values.contains { $0.id != id && $0.isSamePaper(as: item) } }.count
+            if let problem = failed.values.first { throw Failure("有 \(failed.count) 个 PDF 没有查到：\(problem.localizedDescription)。稍后可以右键点它们，选“识别 PDF 信息”重试。") }
+            self.flash((found.isEmpty ? "没有查到这是哪篇文章" : "识别出 \(found.count) 篇" + (found.count < todo.count ? "，\(todo.count - found.count) 篇没有查到" : "")) + (twice > 0 ? "，其中 \(twice) 篇在库里有重复" : ""))
         }
     }
 
@@ -209,7 +258,7 @@ final class AppModel: ObservableObject {
             folder = url
         }
         run("正在从 Zotero 导入…") { [folder, root = library.root] in
-            defer { try? self.library.reload() }
+            defer { try? self.library.reload(); self.checkByItself() }
             let r = try await Task.detached { try importZotero(from: folder, into: root) }.value
             let missing = r.problems.filter { $0.hasPrefix("本机没有这个 PDF") }.count, other = r.problems.count - missing
             self.flash((r.items > 0 ? "导入 \(r.items) 篇、\(r.pdfs) 个 PDF" : r.pdfs > 0 ? "补上 \(r.pdfs) 个 PDF" : "Zotero 里没有新文献")
@@ -227,6 +276,7 @@ final class AppModel: ObservableObject {
             let r = try await sync(self.library, with: dav, allowManyDeletions: allowManyDeletions) { self.status = $0 }
             let done = [("上传", r.uploaded), ("下载", r.downloaded), ("服务器删除", r.deletedOnServer), ("本机移到废纸篓", r.movedToTrash)].filter { $0.1 > 0 }.map { "\($0.0) \($0.1)" }
             self.lastSync = Date()
+            self.checkByItself()
             self.flash(done.isEmpty ? "已是最新" : "已同步：" + done.joined(separator: "，"))
             var problems: [String] = []
             if r.conflicts > 0 { problems.append("两边都改过的有 \(r.conflicts) 个：已采用服务器版本，本机版本保存在 \(self.library.url("conflicts").path)。") }
@@ -250,19 +300,46 @@ final class AppModel: ObservableObject {
         run("正在核对录用…", stoppable: true) {
             var done = 0
             defer {
-                UserDefaults.standard.set(self.checked, forKey: "checked")
                 let found = items.filter { self.library.items[$0.id]?.published != nil }.count
                 if items.count == 1 { self.flash(found == 1 ? "已正式发表" : "没有查到录用记录") }
                 else { self.flash("\(items.count) 篇里有 \(found) 篇已录用" + (found > known ? "，新查到 \(found - known) 篇" : "") + (done < todo.count ? "，还有 \(todo.count - done) 篇没核对" : "")) }
             }
             try await Search.shared.publications(of: todo) { results in
-                for (id, found) in results {
-                    if let found { self.edit(id) { $0.found(found, askedAgain: items.count == 1) } }
-                    self.checked[id] = Date()
-                }
+                self.keep(results, askedAgain: items.count == 1)
                 done += results.count
                 self.status = "正在核对录用 \(done)/\(todo.count)"
             }
+        }
+    }
+
+    private func keep(_ results: [String: Publication?], askedAgain: Bool = false) {
+        for (id, found) in results { if let found { edit(id) { $0.found(found, askedAgain: askedAgain) } } }
+        checked.merge(results.mapValues { _ in Date() }) { $1 }
+    }
+
+    /// After an import or a sync. It takes minutes for a large library, so other jobs can run meanwhile, and what is
+    /// not answered now is asked again the next time.
+    private func checkByItself() {
+        guard checking == nil else { return }  // it picks up what has been added since
+        checking = ""
+        Task {
+            var tried = Set<String>(), new = 0
+            while true {
+                let todo = library.items.values.filter { $0.isDue(lastChecked: checked[$0.id]) && !tried.contains($0.id) }
+                if todo.isEmpty { break }
+                tried.formUnion(todo.map(\.id))
+                var done = 0
+                checking = "正在核对录用 0/\(todo.count)"
+                try? await Search.shared.publications(of: todo) { results in
+                    let before = results.keys.filter { self.library.items[$0]?.published != nil }.count
+                    self.keep(results)
+                    new += results.keys.filter { self.library.items[$0]?.published != nil }.count - before
+                    done += results.count
+                    self.checking = "正在核对录用 \(done)/\(todo.count)"
+                }
+            }
+            checking = nil
+            if new > 0 { flash("新查到 \(new) 篇已录用") }
         }
     }
 

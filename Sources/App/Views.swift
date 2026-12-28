@@ -110,10 +110,10 @@ struct LibraryPage: View {
                 Banner()
                 if m.place != .search {
                     HStack(spacing: 12) {
-                        BarField(prompt: "搜索标题、作者、摘要、标签、笔记", text: $m.filter).frame(maxWidth: 420)
+                        BarField(prompt: m.inPDFs ? "搜索文献信息和 PDF 全文" : "搜索标题、作者、摘要、标签、笔记", text: $m.filter).frame(maxWidth: 420)
+                        Toggle("PDF 全文", isOn: $m.inPDFs).fixedSize().help("同时搜索 PDF 里的文字")
                         Spacer(minLength: 0)
                         let what = m.selection.count > 1 ? "所选的 \(m.selection.count) 篇" : "列表里的全部文献"
-                        Button("核对录用", systemImage: "checkmark.seal") { m.checkPublished(m.batch) }.disabled(m.status != nil).help("联网查\(what)有没有正式发表")
                         Button("导出 BibTeX", systemImage: "square.and.arrow.up") { m.exportBibTeX(m.batch) }.help("导出\(what)，已录用的用正式发表版")
                         Button("信息和笔记", systemImage: "sidebar.right") { showInfo.toggle() }
                             .labelStyle(.iconOnly).buttonStyle(.borderless).imageScale(.large).help(showInfo ? "隐藏信息和笔记" : "显示信息和笔记")
@@ -307,6 +307,7 @@ struct ItemTable: View, Equatable {
                     Button("信息和笔记") { m.selection = ids; showInfo = true }
                     Divider()
                 }
+                if ids.contains(where: { m.library.items[$0]?.isUnidentified == true }) { Button("识别 PDF 信息") { m.selection = ids; m.identify(m.selected) } }
                 Button("核对录用") { m.selection = ids; m.checkPublished(m.selected) }
                 Button("复制 BibTeX") { m.selection = ids; m.copyBibTeX(m.selected) }
                 Button("导出 BibTeX…") { m.selection = ids; m.exportBibTeX(m.selected) }

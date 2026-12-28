@@ -1,5 +1,5 @@
 #!/bin/zsh
-# Builds Sheaf.app next to this script.
+# Builds Sheaf.app next to this script, and with "dmg" also the disk image for a release.
 set -e
 cd "${0:A:h}"
 swift build -c release --product Sheaf
@@ -22,7 +22,7 @@ cat > $app/Contents/Info.plist <<'P'
 <key>CFBundleExecutable</key><string>Sheaf</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.2</string>
+<key>CFBundleShortVersionString</key><string>0.3</string>
 <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
 <key>LSMinimumSystemVersion</key><string>14.4</string>
 <key>NSHighResolutionCapable</key><true/>
@@ -31,3 +31,10 @@ cat > $app/Contents/Info.plist <<'P'
 P
 codesign --force --sign - $app
 echo "Built $PWD/$app"
+if [[ $1 == dmg ]]; then
+  dmg=Sheaf-$(plutil -extract CFBundleShortVersionString raw $app/Contents/Info.plist).dmg
+  t=$(mktemp -d); trap 'rm -rf $t' EXIT
+  cp -R $app $t/ && ln -s /Applications $t/Applications
+  hdiutil create -quiet -ov -volname Sheaf -srcfolder $t -format UDZO $dmg
+  echo "Built $PWD/$dmg"
+fi

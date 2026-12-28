@@ -26,7 +26,7 @@ func makePDF(_ text: String) throws -> URL {
     var box = CGRect(x: 0, y: 0, width: 300, height: 200)
     let c = CGContext(url as CFURL, mediaBox: &box, nil)!
     c.beginPDFPage(nil)
-    CTLineDraw(CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [.font: NSFont.systemFont(ofSize: 20)])), c)
+    CTLineDraw(CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [.font: NSFont(name: "Helvetica", size: 20)!])), c)
     c.endPDFPage()
     c.closePDF()
     return url
@@ -35,6 +35,33 @@ func makePDF(_ text: String) throws -> URL {
 @MainActor func core() throws {
     expect(Layout.isValid("items/AB12.json") && !Layout.isValid("items/../x.json") && !Layout.isValid("files/a/b.pdf"), "server names cannot leave the library")
     expect(arxivID("https://arxiv.org/abs/2407.01812v3") == "2407.01812", "arXiv id from a link")
+    let stamped = clues(in: try makePDF("arXiv:2407.01812v3 [cs.RO]"), name: "paper.pdf"), other = clues(in: try makePDF("Tiny Robots 10.1109/AB.1."), name: "2401.00001v2.pdf")
+    expect(stamped.stamp == "2407.01812" && stamped.arxivIDs == ["2407.01812"], "arXiv's stamp on a page")
+    expect(other.stamp == nil && other.arxivIDs == ["2401.00001"] && other.dois == ["10.1109/ab.1"], "arXiv id in a file name, DOI on a page")
+    expect(other.mentions("Tiny $\\textit{Robots}$") && !other.mentions("Huge Robots") && !other.mentions(""), "another paper's title is not accepted")
+    var hit = Item()
+    (hit.title, hit.creators) = ("Tiny Robots", [Creator(full: "Ada Doe"), Creator(full: "Bo Fox")])
+    let page = Clues(text: "tinyrobotsadadoe")
+    expect(page.isTitled("Tiny robots", as: hit) && !page.isTitled("Tiny robots II", as: hit) && !Clues(text: "tinyrobotscyray").isTitled("Tiny Robots", as: hit), "a title counts only when it is the same and the authors are there")
+    expect(other.titles.count == 1 && other.titles[0].hasPrefix("Tiny Robots") && stamped.titles.isEmpty, "the title is the largest text, not the stamp")
+    var paper = Item()
+    paper.files = [PDFFile(name: "x.pdf")]
+    let unknown = paper.isDue(lastChecked: nil)
+    paper.creators = [Creator(full: "A B")]
+    expect(!unknown && paper.isDue(lastChecked: nil) && paper.isDue(lastChecked: Date(timeIntervalSinceNow: -8 * 86400)) && !paper.isDue(lastChecked: Date()), "a paper is checked once it is known, and again after a week")
+    paper.published = Publication(venue: "V", year: "2026", doi: "10.1/x", source: "Crossref")
+    expect(!paper.isDue(lastChecked: nil), "but not when it is settled")
+    var dropped = Item(), record = Item()
+    (dropped.title, dropped.files, dropped.date) = ("2407.01812v3", [PDFFile(name: "2407.01812v3.pdf")], "2020")
+    (record.title, record.creators, record.date, record.venue, record.type) = ("Real", [Creator(full: "A B")], "2024", "arXiv", "preprint")
+    let isNew = dropped.isUnidentified
+    dropped.complete(from: record)
+    expect(isNew && !dropped.isUnidentified && dropped.title == "Real" && dropped.venue == "arXiv" && dropped.type == "preprint" && dropped.date == "2020", "an entry is completed, what was typed stays")
+    (dropped.title, record.title) = ("Mine", "Other")
+    dropped.complete(from: record)
+    expect(dropped.title == "Mine", "also a title")
+    let atom = #"<feed><entry><id>http://arxiv.org/abs/2606.02800v1</id><title>T</title><author><name>NVIDIA</name></author><author><name>:</name></author><author><name>Jane Doe</name></author></entry></feed>"#
+    expect(try parseArxiv(Data(atom.utf8)).hits.first?.item.creators.map(\.full) == ["NVIDIA", "Jane Doe"], "a colon is not an author")
     expect(arxivID("arXiv:cond-mat/0207270") == "cond-mat/0207270", "old arXiv id")
     expect(arxivID("pages 2407.01812") == nil, "plain number is not an arXiv id")
     expect(plainText("<p>a &lt; b</p><p>c &amp;lt;</p>") == "a < b\nc &lt;", "note HTML to text")
@@ -43,6 +70,10 @@ func makePDF(_ text: String) throws -> URL {
     expect(arxivURL("2407.01812", start: 0).query!.contains("id_list=2407.01812"), "arXiv id query")
     expect(arxivURL("au:chi AND ti:policy", start: 0).query!.contains("au:chi"), "arXiv field query")
     expect(ieeeURL("R&D robots", start: 25).query!.contains("R%26D"), "ampersand is escaped in a query")
+
+    expect(spotlightQuery(#" a"b  π₀* "#) == #"kMDItemTextContent == "a\"b*"cdw && kMDItemTextContent == "π0\**"cdw"# && spotlightQuery(" ") == nil, "a search for text in PDFs is quoted")
+    expect(pdfs(in: work, containing: "robot") == nil, "a folder that Spotlight does not index is reported")
+    expect(try parseOpenAlex(Data(#"{"results":[{"doi":"https://doi.org/10.1109/AB.1","abstract_inverted_index":{"robot":[1,3],"A":[0],"meets":[2]}},{"doi":"https://doi.org/10.1109/x","abstract_inverted_index":null}]}"#.utf8)) == ["10.1109/ab.1": "A robot meets robot"], "an abstract is put back in order")
 
     var item = Item()
     item.title = "Q&A: $x_1$ at 5% cost"
@@ -327,7 +358,34 @@ func makePDF(_ text: String) throws -> URL {
     }
 }
 
+/// Reads the user's own library, because Spotlight leaves temporary folders out.
+func fullText(_ folder: URL) throws {
+    let files = try fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil).filter { $0.pathExtension == "pdf" }.sorted { $0.path < $1.path }.prefix(5)
+    for file in files {
+        // A long word from the last page: the whole text is searched, not only its beginning.
+        guard let doc = PDFDocument(url: file), let page = doc.page(at: doc.pageCount - 1)?.string,
+              let word = page.split(whereSeparator: { !$0.isASCII || !$0.isLetter }).max(by: { $0.count < $1.count }), word.count > 5 else { continue }
+        expect(pdfs(in: folder, containing: String(word))?.contains(file.deletingPathExtension().lastPathComponent) == true, "a word on page \(doc.pageCount) is found")
+    }
+    expect(pdfs(in: folder, containing: #"zq"x* \ (zq"#)?.isEmpty == true, "special characters do not break the query")
+}
+
 func live() async throws {
+    // IEEE first: arXiv is the one that limits requests, and that ends this group.
+    let i = try await Search.shared.run(.ieee, "diffusion policy robot manipulation")
+    expect(i.hits.count == Search.pageSize && i.hits.allSatisfy { $0.item.doi.hasPrefix("10.") && !$0.item.year.isEmpty }, "IEEE keyword search (\(i.total))")
+    let withAbstract = i.hits.filter { $0.item.abstract.count > 200 }.count
+    expect(withAbstract > Search.pageSize / 2, "with abstracts (\(withAbstract) of \(i.hits.count))")
+    let d = try await Search.shared.run(.ieee, "10.1109/LRA.2023.3330663")
+    var known: [String: Item] = [:]
+    let titled = "RoboTTT: Context Scaling for Robot Policies"
+    let failed = try await Search.shared.identify(["doi": Clues(dois: ["10.1109/lra.2022.3153725", "10.1109/lra.2023.3330663"], text: "diffusioncopolicyforsynergistichumanrobotcollaborativetasks"),
+                                                   "title": Clues(titles: [titled], text: "robotttcontextscalingforrobotpoliciesyunfanjiangyevgenchebotarruijiezhengfengyuanhuyunhaogejimmywutianyuandai"),
+                                                   "other": Clues(titles: ["Introduction"], text: "introduction")]) { known[$0] = $1 }
+    expect(known["doi"]?.doi.lowercased() == "10.1109/lra.2023.3330663" && failed.isEmpty, "a PDF is identified by the DOI that belongs to its title")
+    expect(known["title"]?.title == titled && known["title"]?.creators.first?.last == "Jiang", "and by its title (\(known["title"]?.venue ?? "-"))")
+    expect(known["other"] == nil, "a title without the authors is not enough")
+    expect(d.hits.first?.item.title.contains("Diffusion Co-Policy") == true && d.hits.first?.item.abstract.isEmpty == false, "IEEE lookup by DOI")
     let a = try await Search.shared.run(.arxiv, "diffusion policy")
     expect(a.hits.count == Search.pageSize && a.total > 100 && a.hits.allSatisfy { !$0.item.title.isEmpty && !$0.item.creators.isEmpty && $0.pdf != nil }, "arXiv keyword search (\(a.total))")
     let one = try await Search.shared.run(.arxiv, "2407.01812")
@@ -338,12 +396,14 @@ func live() async throws {
     }
     let word = try await translate("policy", with: .free(.volcano))
     expect(word.text.contains("策略"), "a word comes with its dictionary entry: \(word.text.replacingOccurrences(of: "\n", with: " "))")
-    let i = try await Search.shared.run(.ieee, "diffusion policy robot manipulation")
-    expect(i.hits.count == Search.pageSize && i.hits.allSatisfy { $0.item.doi.hasPrefix("10.") && !$0.item.year.isEmpty }, "IEEE keyword search (\(i.total))")
-    let d = try await Search.shared.run(.ieee, "10.1109/LRA.2023.3330663")
-    expect(d.hits.first?.item.title.contains("Diffusion Co-Policy") == true, "IEEE lookup by DOI")
     let pdf = try await Search.shared.downloadPDF(one.hits[0].pdf!)
     expect((PDFDocument(url: pdf)?.pageCount ?? 0) > 5, "arXiv PDF downloads")
+    let stamp = clues(in: pdf, name: "x.pdf")
+    var title = stamp
+    (title.stamp, title.arxiv, title.dois) = (nil, [], [])  // as if it had no number
+    _ = try await Search.shared.identify(["stamp": stamp, "title": title]) { known[$0] = $1 }
+    expect(known["stamp"]?.title == "Equivariant Diffusion Policy" && known["stamp"]?.creators.isEmpty == false, "and is identified")
+    expect(known["title"]?.title == "Equivariant Diffusion Policy", "also by its title alone (\(known["title"]?.venue ?? "-"))")
     try? FileManager.default.removeItem(at: pdf)
 }
 
@@ -368,8 +428,9 @@ do {
     case "zotero": try zotero(URL(fileURLWithPath: args[2]))
     case "typing": try typing()
     case "live": try await live()
+    case "fulltext": try fullText(URL(fileURLWithPath: args[2]))
     case "published": try await published()
-    default: print("usage: Check core | webdav URL USER PASSWORD FOLDER | zotero FOLDER | typing | live | published"); failures = 1
+    default: print("usage: Check core | webdav URL USER PASSWORD FOLDER | zotero FOLDER | typing | fulltext FOLDER | live | published"); failures = 1
     }
 } catch {
     if failures == 0, args.dropFirst().first == "live", error.localizedDescription == Search.busy {

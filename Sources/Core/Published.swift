@@ -38,6 +38,8 @@ extension Item {
     /// Where to look for this paper in print: "ICLR 2026", or the journal or "arXiv" as entered.
     public var outlet: String { published?.label ?? abbreviation(venue) }
     public var isPublished: Bool { published.map { !$0.doi.isEmpty } ?? false }
+    /// Whether to look again by itself: never for a paper that is settled, or that is still only the name of a file.
+    public func isDue(lastChecked: Date?) -> Bool { !isPublished && !isUnidentified && (lastChecked ?? .distantPast).timeIntervalSinceNow < -7 * 86400 }
     /// arXiv gives every preprint a DOI too, which says nothing about publication.
     var publisherDOI: String? { doi.isEmpty || doi.lowercased().contains("arxiv") ? nil : doi }
 }

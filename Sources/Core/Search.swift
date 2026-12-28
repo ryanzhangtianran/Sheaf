@@ -18,9 +18,31 @@ public actor Search {
     public func run(_ source: Source, _ query: String, start: Int = 0) async throws -> (hits: [Hit], total: Int) {
         let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
         switch source {
-        case .arxiv: return try parseArxiv(try await arxiv(arxivURL(query, start: start)))
-        case .ieee: return try parseCrossref(try await fetch(ieeeURL(query, start: start)))
+        case .arxiv: return try parseArxiv(try await patient(request(arxivURL(query, start: start)), every: 3))
+        case .ieee:
+            var found = try parseCrossref(try await patient(request(ieeeURL(query, start: start)), every: 1))
+            await addAbstracts(&found.hits)
+            return found
         }
+    }
+
+    /// The results are useful without abstracts too, so a problem here is not reported.
+    func addAbstracts(_ hits: inout [Hit]) async {
+        let abstracts = await (try? abstracts(of: hits.filter { $0.item.abstract.isEmpty }.map(\.item.doi))) ?? [:]
+        for i in hits.indices { if let text = abstracts[hits[i].item.doi.lowercased()] { hits[i].item.abstract = text } }
+    }
+
+    /// IEEE does not deposit abstracts with Crossref. OpenAlex has nearly all of them, and allows 1000 requests a day without a key.
+    private func abstracts(of dois: [String]) async throws -> [String: String] {
+        let dois = dois.filter { !$0.contains(",") && !$0.contains("|") }  // these separate the values of a filter
+        guard !dois.isEmpty else { return [:] }
+        var c = URLComponents(string: "https://api.openalex.org/works")!
+        c.queryItems = ["filter": "doi:" + dois.joined(separator: "|"), "select": "doi,abstract_inverted_index", "per-page": "\(Search.pageSize)"].map { URLQueryItem(name: $0, value: $1) }
+        var r = request(c.url!)
+        r.timeoutInterval = 8  // the results wait for this
+        let (data, response) = try await URLSession.shared.data(for: r)
+        try check(response)
+        return try parseOpenAlex(data)
     }
 
     /// Downloads to a temporary file that the caller deletes.
@@ -32,11 +54,6 @@ public actor Search {
         return temp
     }
 
-    private func arxiv(_ url: URL) async throws -> Data {
-        try await wait(for: "export.arxiv.org", 3)
-        return try await fetch(url)
-    }
-
     /// Spaces out calls to one server. arXiv's terms allow one request every three seconds.
     private func wait(for host: String, _ seconds: Double) async throws {
         let at = max(Date(), nextCall[host] ?? .distantPast)
@@ -44,7 +61,7 @@ public actor Search {
         try await Task.sleep(for: .seconds(max(0, at.timeIntervalSinceNow)))
     }
 
-    /// For long jobs: keeps to the pace, and waits when the server still says it is busy.
+    /// Keeps to the pace, and waits when the server still says it is busy: searches and the check in the background can meet.
     func patient(_ r: URLRequest, every seconds: Double) async throws -> Data {
         for attempt in 1... {
             try await wait(for: r.url!.host!, seconds)
@@ -63,14 +80,8 @@ public actor Search {
 
     func request(_ url: URL) -> URLRequest {
         var r = URLRequest(url: url, timeoutInterval: 60)
-        r.setValue("Sheaf/0.2", forHTTPHeaderField: "User-Agent")
+        r.setValue("Sheaf/0.3", forHTTPHeaderField: "User-Agent")
         return r
-    }
-
-    private func fetch(_ url: URL) async throws -> Data {
-        let (data, response) = try await URLSession.shared.data(for: request(url))
-        try check(response)
-        return data
     }
 
     private func check(_ response: URLResponse) throws {
@@ -110,7 +121,7 @@ public func parseArxiv(_ data: Data) throws -> (hits: [Hit], total: Int) {
         var item = Item()
         item.type = "preprint"
         item.title = text(e, "*[local-name()='title']")
-        item.creators = try e.nodes(forXPath: "*[local-name()='author']/*[local-name()='name']").map { Creator(full: $0.stringValue ?? "") }
+        item.creators = try e.nodes(forXPath: "*[local-name()='author']/*[local-name()='name']").compactMap(\.stringValue).filter { $0.contains(where: \.isLetter) }.map { Creator(full: $0) }  // "NVIDIA, :, Jane Doe" has a colon for an author
         item.date = String(text(e, "*[local-name()='published']").prefix(10))
         item.venue = "arXiv"
         item.arxiv = id
@@ -168,4 +179,16 @@ public func parseCrossref(_ data: Data) throws -> (hits: [Hit], total: Int) {
         item.abstract = plainText(w.abstract ?? "")
         return Hit(item: item, pdf: nil)
     }, m.total)
+}
+
+/// Lowercase DOI -> abstract, which OpenAlex gives as the positions of each word.
+func parseOpenAlex(_ data: Data) throws -> [String: String] {
+    struct Reply: Decodable { var results: [Work] }
+    struct Work: Decodable { var doi: String?, abstract_inverted_index: [String: [Int]]? }
+    var out: [String: String] = [:]
+    for w in try JSONDecoder().decode(Reply.self, from: data).results {
+        guard let doi = w.doi?.lowercased().replacingOccurrences(of: "https://doi.org/", with: ""), let index = w.abstract_inverted_index, !index.isEmpty else { continue }
+        out[doi] = plainText(index.flatMap { word, at in at.map { ($0, word) } }.sorted { $0.0 < $1.0 }.map(\.1).joined(separator: " "))
+    }
+    return out
 }

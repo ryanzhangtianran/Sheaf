@@ -1,6 +1,6 @@
 #!/bin/zsh
 # Runs every check at once against a throwaway WebDAV server (macOS's own Apache) on localhost.
-# "live" uses arXiv and Crossref, "published" also Semantic Scholar and OpenReview; "zotero" reads ~/Zotero into a temporary folder and is skipped without it.
+# "live" uses arXiv, Crossref and OpenAlex, "published" also Semantic Scholar and OpenReview; "zotero" reads ~/Zotero into a temporary folder and "fulltext" only reads ~/PaperLite; each is skipped without its folder.
 cd "${0:A:h}"
 mkdir -p .build
 swift build --product Check > .build/check.log 2>&1 || { grep error: .build/check.log; exit 1; }
@@ -51,6 +51,7 @@ run() {
   run live &
   run published &
   [[ -f ~/Zotero/zotero.sqlite ]] && run zotero ~/Zotero &
+  [[ -d ~/PaperLite/files ]] && run fulltext ~/PaperLite/files &
   wait
 )
 for r in $t/*.result; do cat $r ${r%.result}.log; done
