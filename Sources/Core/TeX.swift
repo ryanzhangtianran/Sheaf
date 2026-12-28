@@ -25,6 +25,9 @@ private func replace(_ s: String, _ pattern: String, _ with: ([String]) -> Strin
     return out + text.substring(from: at)
 }
 
+/// As in TeX's own rules of thumb, "$5 and $10" is money: math does not begin or end with a space, and no digit follows it.
+let mathPattern = #"(?<!\\)\$(?=[^\s$])([^$]*[^\s\\$])\$(?!\d)"#
+
 /// LaTeX as arXiv puts it in titles and abstracts, written with ordinary characters: "$\pi_{0.5}$" becomes "π₀.₅".
 /// What has no such character stays legible ("x_θ"), and an unknown command stays as it is.
 public func readable(_ s: String) -> String {
@@ -43,8 +46,7 @@ public func readable(_ s: String) -> String {
             return small.count == text.count ? String(small) : m[1] + text
         }
     }
-    // As in TeX's own rules of thumb, "$5 and $10" is money: math does not begin or end with a space, and no digit follows it.
-    s = replace(s, #"(?<!\\)\$(?=[^\s$])([^$]*[^\s\\$])\$(?!\d)"#) { m in replace(scripts(m[1]), #"(?<!\\)[{}]|\\[,;:! ]"#) { $0[0].count == 2 ? " " : "" } }
+    s = replace(s, mathPattern) { m in replace(scripts(m[1]), #"(?<!\\)[{}]|\\[,;:! ]"#) { $0[0].count == 2 ? " " : "" } }
     s = scripts(s, after: #"(?<=[\x{370}-\x{3FF}])"#)  // written without $
     return replace(s, #"\\([%&#_$\{\} ])"#) { $0[1] }
 }

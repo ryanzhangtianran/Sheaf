@@ -25,11 +25,11 @@ func citationKeys(_ items: [Item], among library: [Item]) -> [String: String] {
 public func bibtex(_ items: [Item], among library: [Item], preprint: Bool = false) -> String {
     let keys = citationKeys(items, among: library)
     return items.map { preprint ? $0 : $0.citable }.map { item in
-        let kind = ["journalArticle": "article", "conferencePaper": "inproceedings", "book": "book"][item.type] ?? "misc"
+        let kind = ["journalArticle": "article", "conferencePaper": "inproceedings", "book": "book", "bookSection": "incollection", "thesis": "phdthesis", "report": "techreport"][item.type] ?? "misc"
         var f: [(String, String)] = [("title", "{\(texEscape(item.title))}"),
                                      ("author", item.creators.map { texEscape($0.first.isEmpty ? "{\($0.last)}" : "\($0.last), \($0.first)") }.joined(separator: " and ")),
                                      ("year", item.year)]
-        if kind != "misc" { f.append((["inproceedings": "booktitle", "book": "publisher"][kind] ?? "journal", texEscape(item.venue))) }
+        if kind != "misc" { f.append((["inproceedings": "booktitle", "incollection": "booktitle", "book": "publisher", "phdthesis": "school", "techreport": "institution"][kind] ?? "journal", texEscape(item.venue))) }
         f += [("volume", item.volume), ("number", item.issue), ("pages", item.pages.replacingOccurrences(of: #"(\d)-(\d)"#, with: "$1--$2", options: .regularExpression)), ("doi", item.doi)]
         if !item.arxiv.isEmpty { f += [("eprint", item.arxiv), ("archivePrefix", "arXiv")] }
         if item.doi.isEmpty { f.append(("url", item.url)) }
@@ -37,11 +37,24 @@ public func bibtex(_ items: [Item], among library: [Item], preprint: Bool = fals
     }.joined(separator: "\n\n") + "\n"
 }
 
-/// Escapes & % # _ outside $math$, because arXiv titles contain real LaTeX.
+/// Escapes & % # _ $ outside $math$, because arXiv titles contain real LaTeX.
 func texEscape(_ s: String) -> String {
-    let parts = s.components(separatedBy: "$")
-    guard parts.count % 2 == 1 else { return s.replacingOccurrences(of: #"(?<!\\)([&%#_$])"#, with: #"\\$1"#, options: .regularExpression) }
-    return parts.enumerated().map { i, p in
-        i % 2 == 1 ? texGreek(p) : p.replacingOccurrences(of: #"(?<!\\)([&%#_])"#, with: #"\\$1"#, options: .regularExpression)
-    }.joined(separator: "$")
+    func plain(_ s: Substring) -> String { s.replacingOccurrences(of: #"(?<!\\)([&%#_$])"#, with: #"\\$1"#, options: .regularExpression) }
+    let s = balanced(s.replacingOccurrences(of: "$$", with: "$"))
+    var out = "", rest = s[...]
+    while let math = rest.range(of: mathPattern, options: .regularExpression) {
+        out += plain(rest[..<math.lowerBound]) + texGreek(String(rest[math]))
+        rest = rest[math.upperBound...]
+    }
+    return out + plain(rest)
+}
+
+/// Without the braces that have no partner: they would make the whole file unreadable.
+private func balanced(_ s: String) -> String {
+    var open: [Int] = [], alone = Set<Int>()
+    for (i, c) in s.enumerated() {
+        if c == "{" { open.append(i) } else if c == "}", open.popLast() == nil { alone.insert(i) }
+    }
+    alone.formUnion(open)
+    return alone.isEmpty ? s : String(s.enumerated().filter { !alone.contains($0.offset) }.map(\.element))
 }

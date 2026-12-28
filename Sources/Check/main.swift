@@ -169,6 +169,59 @@ func makePDF(_ text: String) throws -> URL {
     expect(preprint.published == wrong && preprint.dismissed == nil, "unless one asks again")
     expect(preprint.arxivPDF?.absoluteString == "https://arxiv.org/pdf/2407.00001" && item.arxivPDF == nil, "address of an arXiv PDF")
 
+    func dated(_ date: String) -> String { var i = Item(); i.date = date; i.published = Publication(venue: "V", year: "2026", source: "DBLP"); return i.year }
+    expect(["2024-05-01", "March 2024", "0000", "in press", "12/03/2019", ""].map(dated) == ["2024", "2024", "2026", "2026", "2019", "2026"], "the year is found wherever it stands in a date")
+    var pasted = Item(), plain = Item()
+    (pasted.doi, plain.doi) = ("https://doi.org/10.1109/LRA.2023.3330663", "10.1109/lra.2023.3330663")
+    expect(pasted.doi == "10.1109/LRA.2023.3330663" && pasted.isSamePaper(as: plain), "a DOI pasted as a link is the same DOI")
+    expect(isDOI("10.1109/LRA.2023.3330663") && !isDOI("10.1109/a b") && !isDOI("see 10.1109/a") && !isDOI(""), "a malformed DOI is not asked for")
+    expect(ieeeURL("C++ robots", start: 0).query!.contains("C%2B%2B%20robots"), "a plus is escaped in a query")
+    var talk = Item()
+    (talk.type, talk.venue, talk.date) = ("conferencePaper", "2025 IEEE/CVF Conference on Computer Vision and Pattern Recognition Workshops (CVPRW)", "2025")
+    let isWorkshop = Publication(talk) == nil
+    talk.venue = "2025 IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR)"
+    expect(isWorkshop && Publication(talk)?.label == "CVPR 2025", "a workshop paper is not marked as published")
+    let ethics = "Proceedings of the AAAI/ACM Conference on AI, Ethics, and Society", symposium = "Proceedings of the AAAI Symposium Series"
+    expect(abbreviation(ethics) != "AAAI" && abbreviation(symposium) != "AAAI" && abbreviation("Proceedings of the AAAI Conference on Artificial Intelligence") == "AAAI", "other events of AAAI are not the conference")
+    var chapter = Item(), thesis = Item(), cost = Item()
+    (chapter.type, chapter.title, chapter.venue) = ("bookSection", "Grasping", "Springer Handbook of Robotics")
+    (thesis.type, thesis.title, thesis.venue) = ("thesis", "Robots", "ETH Zurich")
+    cost.title = "Robots from $5 to $10} with $x_1$ and {B}"
+    let others = bibtex([chapter, thesis, cost], among: [])
+    expect(others.contains("@incollection{") && others.contains("booktitle = {Springer Handbook of Robotics}") && others.contains("@phdthesis{") && others.contains("school = {ETH Zurich}"), "chapters and theses keep where they appeared")
+    expect(others.contains(#"{Robots from \$5 to \$10 with $x_1$ and {B}}"#), "BibTeX survives prices and a lone brace")
+    let line = CGRect(x: 50, y: 100, width: 200, height: 12)
+    expect(covers(line, line) && covers(line.insetBy(dx: 40, dy: 1), line) && covers(CGRect(x: 50, y: 76, width: 200, height: 36), line)
+        && !covers(line.offsetBy(dx: 0, dy: 10), line) && !covers(line.offsetBy(dx: 0, dy: -10), line) && !covers(line.offsetBy(dx: 220, dy: 0), line), "a highlight is removed without its neighbours")
+
+    var here = Item(), there: Item
+    (here.title, here.tags, here.notes) = ("T", ["a"], "base")
+    there = here
+    (here.notes, here.tags) = ("base\nmine", ["a", "b"])
+    (there.published, there.tags) = (wrong, ["a", "c"])
+    let both = there.joined(with: here)
+    expect(!both.lost && both.item.notes == "base\nmine" && Set(both.item.tags) == ["a", "b", "c"] && both.item.published == wrong, "notes, tags and the publication found elsewhere are kept together")
+    there.notes = "other"
+    expect(there.joined(with: here).item.notes.contains("other") && there.joined(with: here).item.notes.contains("mine"), "notes written on both sides are both kept")
+    there.notes = ""
+    expect(there.joined(with: here).item.notes == here.notes && here.joined(with: there).item.notes == here.notes, "notes on one side only stay as they are")
+    there.title = "U"
+    expect(there.joined(with: here).lost, "two different titles are a conflict")
+
+    // Written by 0.3.4. A field added later must be optional, or every library in use becomes unreadable.
+    let stored = work.appendingPathComponent("OLD1.json")
+    try Data(#"{"abstract":"A","added":"2026-08-24T05:31:27Z","arxiv":"2509.1","collections":["R/G"],"creators":[{"first":"A","last":"B"}],"date":"2025-09-18","dismissed":{"doi":"","issue":"","pages":"","source":"DBLP","type":"conferencePaper","url":"","venue":"V","volume":"","year":"2025"},"doi":"","files":[{"id":"F1","name":"x.pdf"}],"id":"OLD1","issue":"","notes":"N","pages":"","published":{"doi":"","issue":"","pages":"","source":"OpenReview","type":"conferencePaper","url":"","venue":"W","volume":"","year":"2025"},"tags":["t"],"title":"T","type":"preprint","url":"","venue":"arXiv","volume":""}"#.utf8).write(to: stored)
+    let read = try? Layout.decode(stored)
+    expect(read?.notes == "N" && read?.files.count == 1 && read?.published?.venue == "W" && read?.dismissed?.venue == "V", "an entry stored by an earlier version can be read")
+
+    let oldHome = work.appendingPathComponent("old"), newHome = work.appendingPathComponent("support/Sheaf")
+    try fm.createDirectory(at: oldHome, withIntermediateDirectories: true); try Data("x".utf8).write(to: oldHome.appendingPathComponent("a"))
+    try Data().write(to: work.appendingPathComponent("blocked"))
+    expect(Library.moved(from: oldHome, to: work.appendingPathComponent("blocked/Sheaf")) == oldHome && fm.fileExists(atPath: oldHome.appendingPathComponent("a").path), "a library that cannot be moved stays in use")
+    expect(Library.moved(from: oldHome, to: newHome) == newHome && fm.fileExists(atPath: newHome.appendingPathComponent("a").path) && !fm.fileExists(atPath: oldHome.path), "a library is moved whole")
+    try fm.createDirectory(at: oldHome, withIntermediateDirectories: true)
+    expect(Library.moved(from: oldHome, to: newHome) == newHome && fm.fileExists(atPath: oldHome.path) && fm.fileExists(atPath: newHome.appendingPathComponent("a").path), "and only once")
+
     let l = try library("core")
     try l.save(item)
     try l.attach(try makePDF("hello"), name: "x.pdf", to: item.id)
@@ -228,6 +281,37 @@ func makePDF(_ text: String) throws -> URL {
     expect(r.conflicts == 1 && b.items[ids[2]]!.title == "A 版本" && kept.count == 1 && kept[0].contains("B 版本"), "a conflict keeps both versions")
     r = try await sync(b, with: dav)
     expect(r == none, "a conflict is settled once")
+
+    try await tick()
+    var marked = a.items[ids[7]]!, noted = marked
+    marked.published = Publication(venue: "V", year: "2026", source: "DBLP"); try a.save(marked)
+    noted.notes = "笔记"; try b.save(noted)
+    _ = try await sync(a, with: dav)
+    try await tick()
+    r = try await sync(b, with: dav)
+    expect(r.conflicts == 0 && b.items[ids[7]]!.notes == "笔记" && b.items[ids[7]]!.published?.venue == "V", "notes here and a publication found there are both kept")
+    r = try await sync(b, with: dav)
+    _ = try await sync(a, with: dav)
+    expect(r == none && a.items[ids[7]] == b.items[ids[7]], "on both devices, and settled once")
+
+    let good = b.items[ids[7]]!, goodPath = "items/\(ids[7]).json", onServer = folder.appendingPathComponent("paperlite/\(goodPath)")
+    try Data("{half".utf8).write(to: b.url(goodPath))
+    r = try await sync(b, with: dav)
+    expect(try b.items[ids[7]] == good && Layout.decode(b.url(goodPath)) == good && Layout.decode(onServer) == good && r.uploaded == 0, "a damaged local file does not replace the server's good one, which comes back")
+    expect(try await sync(b, with: dav) == none, "and that is settled once")
+
+    try await tick()
+    try edit(b, 7, "读不到")
+    _ = try await sync(b, with: dav)
+    var extra = Item(); extra.title = "其他"; try a.save(extra)
+    try fm.setAttributes([.posixPermissions: 0], ofItemAtPath: onServer.path)
+    r = try await sync(a, with: dav)
+    expect(r.refused == [goodPath] && r.uploaded == 1, "a file the server refuses does not hold up the rest: \(r)")
+    try fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: onServer.path)
+    r = try await sync(a, with: dav)
+    expect(r.downloaded == 1 && r.refused.isEmpty && a.items[ids[7]]!.title == "读不到", "and is tried again the next time")
+    try a.delete(a.items[extra.id]!)
+    _ = try await sync(a, with: dav); _ = try await sync(b, with: dav)
 
     try a.delete(a.items[ids[3]]!)
     r = try await sync(a, with: dav)

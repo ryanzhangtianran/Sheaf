@@ -133,7 +133,8 @@ public func importZotero(from zotero: URL, into root: URL) throws -> ImportRepor
         item.creators = creators[id] ?? []
         // Zotero stores "2024-07-00 July 2024"; unknown parts are 00.
         item.date = String((f["date"] ?? "").split(separator: " ").first ?? "").replacingOccurrences(of: "-00", with: "")
-        item.venue = ["publicationTitle", "proceedingsTitle", "conferenceName", "bookTitle", "repository", "publisher"].compactMap { f[$0] }.first ?? ""
+        if item.date == "0000" { item.date = "" }  // "in press"
+        item.venue = ["publicationTitle", "proceedingsTitle", "conferenceName", "bookTitle", "repository", "university", "institution", "publisher"].compactMap { f[$0] }.first ?? ""
         item.volume = f["volume"] ?? ""
         item.issue = f["issue"] ?? ""
         item.pages = f["pages"] ?? ""
@@ -186,6 +187,9 @@ public func writePDF(_ doc: PDFDocument, to url: URL) throws {
     guard doc.write(to: temp), Layout.isPDF(temp) else { throw Failure("无法保存 PDF 批注") }
     _ = try FileManager.default.replaceItemAt(url, withItemAt: temp)
 }
+
+/// Whether a highlight is on this line. The boxes of tightly set lines overlap a little.
+public func covers(_ highlight: CGRect, _ line: CGRect) -> Bool { highlight.intersection(line).height > min(highlight.height, line.height) / 2 }
 
 private func color(_ hex: String) -> NSColor {
     guard let v = Int(hex.dropFirst(), radix: 16) else { return .systemYellow }

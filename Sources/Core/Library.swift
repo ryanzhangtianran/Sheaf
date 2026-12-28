@@ -29,7 +29,9 @@ public struct Item: Codable, Hashable, Identifiable {
     public var title = ""
     public var creators: [Creator] = []
     public var date = "", venue = "", volume = "", issue = "", pages = ""
-    public var doi = "", arxiv = "", url = "", abstract = ""
+    /// Without the "https://doi.org/" that comes along when it is copied from a page.
+    public var doi = "" { didSet { if !doi.hasPrefix("10."), let r = doi.range(of: #"10\.\d{4,9}/\S+"#, options: .regularExpression) { doi = String(doi[r]) } } }
+    public var arxiv = "", url = "", abstract = ""
     public var tags: [String] = []
     /// Collection paths such as "Robotics/Grasping".
     public var collections: [String] = []
@@ -42,7 +44,11 @@ public struct Item: Codable, Hashable, Identifiable {
     public var added = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
     public init() {}
 
-    public var year: String { String((date.isEmpty ? published?.year ?? "" : date).prefix(4)) }
+    public var year: String {
+        let start = date.prefix(4)
+        if start.count == 4, start.allSatisfy(\.isWholeNumber), start != "0000" { return String(start) }
+        return date.range(of: #"(?<!\d)(1[5-9]|20)\d\d(?!\d)"#, options: .regularExpression).map { String(date[$0]) } ?? published?.year ?? ""  // "March 2024"
+    }
     public var authors: String { creators.map(\.last).joined(separator: ", ") }
 
     public func matches(_ query: String) -> Bool {
@@ -122,6 +128,17 @@ public final class Library: ObservableObject {
     public var hasUnsavedEdits: (String) -> Bool = { _ in false }
     public var didReplace: (String) -> Void = { _ in }
     public var trash: (URL) throws -> Void = { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }
+
+    /// Where the library is, after moving it there if need be. When that fails it stays in use where it was: never start with an empty one.
+    public nonisolated static func moved(from old: URL, to new: URL) -> URL {
+        let files = FileManager.default
+        guard !files.fileExists(atPath: new.path), files.fileExists(atPath: old.path) else { return new }
+        do {
+            try files.createDirectory(at: new.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try files.moveItem(at: old, to: new)
+            return new
+        } catch { return old }
+    }
 
     public init(root: URL) throws {
         self.root = root

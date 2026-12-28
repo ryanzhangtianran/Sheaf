@@ -68,7 +68,7 @@ final class PDFSession: ObservableObject {
     func show(_ new: PDFFile?) -> Bool {
         guard new?.id != file?.id else { return true }
         rememberPage()
-        guard save() else { return false }
+        guard saveOrGiveUp() else { return false }
         load(new)
         return true
     }
@@ -137,7 +137,7 @@ final class PDFSession: ObservableObject {
 
     func removeHighlight() {
         eachSelectedLine { page, bounds in
-            for a in page.annotations where a.type == "Highlight" && a.bounds.intersects(bounds) { page.removeAnnotation(a) }
+            for a in page.annotations where a.type == "Highlight" && covers(a.bounds, bounds) { page.removeAnnotation(a) }
         }
         view.clearSelection()
     }
@@ -154,10 +154,27 @@ final class PDFSession: ObservableObject {
     }
 
     @discardableResult
-    func save() -> Bool {
+    func save(quietly: Bool = false) -> Bool {
         pendingSave?.cancel()
         guard dirty, let file, let doc = view.document else { return true }
-        do { try writePDF(doc, to: library.url(file)); dirty = false; return true } catch { onError(error); return false }
+        do { try writePDF(doc, to: library.url(file)); dirty = false; return true } catch { if !quietly { onError(error) }; return false }
+    }
+
+    /// Before the document goes away. Without a way out, a full disk would keep the app from quitting.
+    func saveOrGiveUp() -> Bool {
+        while !save(quietly: true) {
+            let alert = NSAlert()
+            alert.messageText = "这个 PDF 的高亮没能保存"
+            alert.informativeText = "可能是磁盘已满，或者文件夹不能写入。放弃的话，上次保存之后加上或移除的高亮会丢失。"
+            for title in ["再试一次", "取消", "放弃这些高亮"] { alert.addButton(withTitle: title) }
+            alert.buttons[2].hasDestructiveAction = true
+            switch alert.runModal() {
+            case .alertFirstButtonReturn: continue
+            case .alertThirdButtonReturn: dirty = false
+            default: return false
+            }
+        }
+        return true
     }
 
     func findNext() {

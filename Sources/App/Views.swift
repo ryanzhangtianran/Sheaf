@@ -66,7 +66,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ app: NSApplication) -> Bool { true }
     func applicationShouldTerminate(_ app: NSApplication) -> NSApplication.TerminateReply {
         model?.pdf.rememberPage()
-        return model?.pdf.save() == false ? .terminateCancel : .terminateNow
+        return model?.pdf.saveOrGiveUp() == false ? .terminateCancel : .terminateNow
     }
 }
 
@@ -85,7 +85,7 @@ struct ContentView: View {
         ZStack(alignment: .top) {
             // Stays in place behind a PDF, so the list is where it was on return.
             LibraryPage().opacity(m.active == nil ? 1 : 0).disabled(m.active != nil).accessibilityHidden(m.active != nil)
-            if let tab = m.tabs.first(where: { $0.id == m.active }) { Reader(tab: tab).background(Color(nsColor: .windowBackgroundColor)) }
+            if let tab = m.tabs.first(where: { $0.id == m.active }) { Reader(tab: tab).belowTabs().background(Color(nsColor: .windowBackgroundColor)) }
         }
         .overlay(alignment: .top) { TabBar().ignoresSafeArea(edges: .top) }
         .background(ToolbarRow())
@@ -107,7 +107,7 @@ struct LibraryPage: View {
 
     var body: some View {
         NavigationSplitView {
-            Sidebar().scrollContentBackground(.hidden).background(SidebarShade().ignoresSafeArea()).toolbar(removing: .sidebarToggle).navigationSplitViewColumnWidth(min: 200, ideal: 210)
+            Sidebar().scrollContentBackground(.hidden).belowTabs().background(SidebarShade().ignoresSafeArea()).toolbar(removing: .sidebarToggle).navigationSplitViewColumnWidth(min: 200, ideal: 210)
         } detail: {
             VStack(spacing: 0) {
                 Banner()
@@ -127,7 +127,7 @@ struct LibraryPage: View {
                         SearchList().frame(width: 380)
                         Divider()
                         Group {
-                            if let hit = m.hit { HitDetail(hit: hit) } else { ContentUnavailableView("选择一条检索结果", systemImage: "text.magnifyingglass") }
+                            if let hit = m.hit { HitDetail(hit: hit) } else { ContentUnavailableView(m.hits.isEmpty ? "检索 arXiv 和 IEEE" : "选择一条检索结果", systemImage: m.hits.isEmpty ? "globe" : "text.magnifyingglass") }
                         }.frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else {
                         ItemList(showInfo: $showInfo).padding(.horizontal, 6)
@@ -151,13 +151,16 @@ struct LibraryPage: View {
 }
 
 extension View {
+    /// Right under the tab row; the system's safe area ends lower.
+    func belowTabs() -> some View { padding(.top, TabBar.row).ignoresSafeArea(edges: .top) }
+
     /// A rounded sheet that floats on the colour of the sidebar.
     func floating() -> some View {
         let shape = RoundedRectangle(cornerRadius: 14)
         return clipShape(shape)
             .background { shape.fill(Color(nsColor: .textBackgroundColor)).shadow(color: .black.opacity(0.14), radius: 8, y: 2) }
             .overlay { shape.strokeBorder(.separator.opacity(0.6)).allowsHitTesting(false) }  // the shadow alone does not show in dark mode
-            .padding(.horizontal, 10).padding(.bottom, 10)
+            .padding(.horizontal, 10).padding(.bottom, 10).belowTabs()
             .background(SidebarShade().ignoresSafeArea())
     }
 }
@@ -226,13 +229,14 @@ enum Dropped: Transferable {
 struct BarField: View {
     let prompt: String
     @Binding var text: String
+    var slim = false
     var body: some View {
         HStack(spacing: 6) {
             Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
             TextField(prompt, text: $text).textFieldStyle(.plain)
             if !text.isEmpty { Button("清空", systemImage: "xmark.circle.fill") { text = "" }.labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(.secondary) }
         }
-        .padding(.horizontal, 10).padding(.vertical, 7)
+        .padding(.horizontal, slim ? 8 : 10).padding(.vertical, slim ? 5 : 7)
         .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
     }
 }
@@ -243,7 +247,7 @@ struct PaperRow<Mark: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(item.shownTitle).fontWeight(.medium).lineLimit(2)
+            typeset(item.shownTitle).fontWeight(.medium).lineLimit(2)
             HStack(spacing: 6) {
                 Text(byline).lineLimit(1)
                 Spacer(minLength: 0)
@@ -269,7 +273,7 @@ struct ReadingPage<Content: View>: View {
     @ViewBuilder let content: Content
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 28) { content }
+            VStack(alignment: .leading, spacing: compact ? 20 : 28) { content }
                 .frame(maxWidth: 680, alignment: .leading).padding(.horizontal, compact ? 22 : 36).padding(.vertical, compact ? 22 : 32).frame(maxWidth: .infinity)
         }
         .background(Color(nsColor: .textBackgroundColor))
@@ -339,7 +343,7 @@ struct ItemTable: View, Equatable {
             TableColumn("标题", value: \.shownTitle, comparator: .localizedStandard) { item in
                 HStack(spacing: 6) {
                     Image(systemName: "doc.text.fill").imageScale(.small).foregroundStyle(.secondary).opacity(item.files.isEmpty ? 0 : 1).accessibilityLabel("有 PDF").accessibilityHidden(item.files.isEmpty)
-                    Text(item.shownTitle).lineLimit(1)
+                    typeset(item.shownTitle).lineLimit(1)
                 }.frame(minHeight: 28).help(item.shownTitle)  // sets the height of the row
             }.width(min: 200, ideal: 200, max: wide ? 860 : nil)
             TableColumn("作者", value: \.authors, comparator: .localizedStandard) { Text($0.byline).lineLimit(1).foregroundStyle(.secondary) }.width(min: 80, ideal: 80, max: wide ? 240 : 170)  // the tight limits leave spare width to the title
@@ -347,7 +351,7 @@ struct ItemTable: View, Equatable {
             TableColumn("出处", value: \.outletLabel, comparator: .localizedStandard) { item in
                 HStack(spacing: 4) {  // the names start under the column's title
                     if !item.outlet.name.isEmpty {
-                        Text(item.outlet.name).lineLimit(1).frame(width: 48, alignment: .leading)  // so the years line up too
+                        Text(item.outlet.name).lineLimit(1)  // a long one is cut, not its year
                         Text(item.outlet.year).monospacedDigit().fixedSize()
                     }
                     if item.published != nil { Image(systemName: "checkmark.seal.fill").imageScale(.small).foregroundStyle(.green).accessibilityLabel("已录用") }
@@ -399,49 +403,51 @@ struct InfoPage: View {
                 EditField(label: "作者", prompt: "作者，用分号分隔", value: item.creators.map(\.full).joined(separator: "; ")) { text in
                     m.edit(item.id) { $0.creators = Creator.list(text, keeping: $0.creators) }
                 }.foregroundStyle(.secondary)
-                HStack(spacing: 8) {
-                    if item.files.isEmpty {
-                        let add = Button("添加 PDF…", systemImage: "doc.badge.plus") { pickPDFs { m.addPDFs($0, to: item.id) } }.help("添加本机上的 PDF")
-                        if item.arxivPDF == nil { add } else {
-                            Button("下载 PDF", systemImage: "arrow.down.doc") { m.downloadPDF(item) }.disabled(m.status != nil).help("从 arXiv 下载")
-                            add.labelStyle(.iconOnly)  // no room for two labels
-                        }
-                    }
-                    else if item.files.count > 1 { Menu("阅读 PDF", systemImage: "book") { ForEach(item.files) { f in Button(f.name) { m.open(item, f) } } }.fixedSize() }
-                    else if m.active == nil { Button("阅读 PDF", systemImage: "book") { m.open(item) }.buttonStyle(.borderedProminent) }
+                HStack(spacing: 14) {
+                    if let found = item.published {
+                        Label(found.label, systemImage: "checkmark.seal.fill").fontWeight(.medium).foregroundStyle(.green)
+                            .contextMenu { Button("不是这篇") { m.edit(item.id) { $0.dismissPublication() } } }
+                    } else { Text(item.outletLabel).foregroundStyle(.secondary) }
+                    Spacer(minLength: 0)
                     Group {
                         WebLink(item: item)
                         TranslateButton(item: item)
-                        Button("编辑信息", systemImage: "pencil") { editing.on = true }.help("修改会议、日期、DOI 等")
+                        Button("编辑信息", systemImage: "square.and.pencil") { editing.on = true }.help("修改会议、日期、DOI 等")
                             .popover(isPresented: $editing.on, arrowEdge: .bottom) { details.presentationBackground(Color(nsColor: .windowBackgroundColor)) }
-                    }.labelStyle(.iconOnly)
-                }.controlSize(.regular).padding(.top, 6)
+                    }.labelStyle(.iconOnly).buttonStyle(.borderless).imageScale(.large)
+                }.lineLimit(1).padding(.top, 4)
+                if item.files.isEmpty {
+                    HStack(spacing: 8) {
+                        if item.arxivPDF != nil { Button("下载 PDF", systemImage: "arrow.down.doc") { m.downloadPDF(item) }.disabled(m.status != nil).help("从 arXiv 下载") }
+                        Button("添加 PDF…", systemImage: "doc.badge.plus") { pickPDFs { m.addPDFs($0, to: item.id) } }.help("添加本机上的 PDF")
+                    }
+                }
+                else if item.files.count > 1 { Menu("阅读 PDF", systemImage: "book") { ForEach(item.files) { f in Button(f.name) { m.open(item, f) } } }.fixedSize() }
+                else if m.active == nil { Button("阅读 PDF", systemImage: "book") { m.open(item) }.buttonStyle(.borderedProminent) }
             }
-            if let found = item.published {
-                Label(found.label, systemImage: "checkmark.seal.fill").font(.headline).foregroundStyle(.green)
-                    .contextMenu { Button("不是这篇") { m.edit(item.id) { $0.dismissPublication() } } }
-            }
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Heading("BibTeX")
-                    Spacer()
-                    if item.published != nil { Button("复制预印本版") { m.copyBibTeX([item], preprint: true) } }
-                    Button("复制") { m.copyBibTeX([item]) }
-                }.controlSize(.small)
-                Text(m.bibtex([item]).trimmingCharacters(in: .newlines)).font(.caption.monospaced()).textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(10).background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
-            }
-            VStack(alignment: .leading, spacing: 8) {
-                Heading("笔记")
-                EditField(label: "笔记", prompt: "添加笔记", long: true, value: item.notes) { text in m.edit(item.id) { $0.notes = text } }
-                    .padding(12).background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 10))
-            }
+            Divider()
             Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 16, verticalSpacing: 10) {
                 row("分类") { HStack(alignment: .firstTextBaseline) { EditField(label: "分类", prompt: "用分号分隔，子分类写成 A/B", value: item.collections.joined(separator: "; ")) { text in m.edit(item.id) { $0.collections = split(text, ";") } }
-                    CollectionMenu(ids: [item.id]).labelStyle(.iconOnly).menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("放进分类") } }
+                    CollectionMenu(ids: [item.id]).labelStyle(.iconOnly).menuStyle(.button).buttonStyle(.plain).foregroundStyle(.secondary).menuIndicator(.hidden).fixedSize().help("放进分类") } }
                 row("标签") { EditField(label: "标签", prompt: "用逗号分隔", value: item.tags.joined(separator: ", ")) { text in m.edit(item.id) { $0.tags = split(text, ",") } } }
             }
+            section("笔记") {} content: {
+                EditField(label: "笔记", prompt: "添加笔记", long: true, value: item.notes) { text in m.edit(item.id) { $0.notes = text } }
+            }
+            section("BibTeX") {
+                if item.published != nil { Button("复制预印本版") { m.copyBibTeX([item], preprint: true) } }
+                Button("复制") { m.copyBibTeX([item]) }
+            } content: {
+                Text(m.bibtex([item]).trimmingCharacters(in: .newlines)).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+
+    private func section(_ title: String, @ViewBuilder buttons: () -> some View, @ViewBuilder content: () -> some View) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 14) { Heading(title); Spacer(); buttons().buttonStyle(.borderless) }
+            content().padding(10).background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
         }
     }
 
@@ -489,7 +495,6 @@ struct SearchList: View {
                 if m.moreHits, !m.hits.isEmpty { Button("加载更多") { m.search(more: true) }.buttonStyle(.link).disabled(m.status != nil).frame(maxWidth: .infinity).padding(.vertical, 8) }
             }
             .padding(.horizontal, 6)
-            .overlay { if m.hits.isEmpty, m.status == nil { ContentUnavailableView("检索 arXiv 和 IEEE", systemImage: "globe") } }
         }
     }
 }
@@ -501,7 +506,7 @@ struct HitDetail: View {
     var body: some View {
         ReadingPage {
             VStack(alignment: .leading, spacing: 10) {
-                Text(hit.item.shownTitle).font(.title.weight(.semibold))
+                typeset(hit.item.shownTitle).font(.title.weight(.semibold))
                 Text(hit.item.creators.map(\.full).joined(separator: "; ")).foregroundStyle(.secondary)
                 Text([hit.item.venue, hit.item.date, hit.item.doi, hit.item.arxiv].filter { !$0.isEmpty }.joined(separator: " · ")).font(.callout).foregroundStyle(.secondary)
                 HStack(spacing: 8) {
@@ -521,7 +526,7 @@ struct HitDetail: View {
             }
             VStack(alignment: .leading, spacing: 8) {
                 Heading("摘要")
-                Text(hit.item.abstract.isEmpty ? "没有摘要" : readable(hit.item.abstract)).lineSpacing(4).foregroundStyle(hit.item.abstract.isEmpty ? .secondary : .primary)
+                typeset(hit.item.abstract.isEmpty ? "没有摘要" : readable(hit.item.abstract)).lineSpacing(4).foregroundStyle(hit.item.abstract.isEmpty ? .secondary : .primary)
             }
         }.textSelection(.enabled)
     }
@@ -586,10 +591,7 @@ struct SettingsView: View {
             }
             Section {
                 LabeledContent("位置") {
-                    HStack {
-                        Text((m.library.root.path as NSString).abbreviatingWithTildeInPath).textSelection(.enabled)
-                        Button("在访达中显示") { NSWorkspace.shared.activateFileViewerSelecting([m.library.root]) }
-                    }
+                    Button("在访达中显示") { NSWorkspace.shared.activateFileViewerSelecting([m.library.root]) }.help((m.library.root.path as NSString).abbreviatingWithTildeInPath)
                 }
                 LabeledContent("内容", value: "\(m.library.items.count) 篇文献，\(m.library.items.values.reduce(0) { $0 + $1.files.count }) 个 PDF\(size.text)")
                 LabeledContent("从 Zotero 导入") { Button("导入…") { dismiss(); m.importFromZotero() }.disabled(m.status != nil) }
@@ -608,7 +610,7 @@ struct SettingsView: View {
                         }
                     }.disabled(server.isEmpty || m.status != nil)
                 }
-            } header: { Text("同步") } footer: { note("Sheaf 只使用这个地址下的 paperlite 文件夹。密码保存在系统钥匙串。") }
+            } header: { Text("同步") }
         }
         .formStyle(.grouped)
         .task(id: m.library.items.count) {

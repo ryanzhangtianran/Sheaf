@@ -101,7 +101,7 @@ public actor Search {
 
     func request(_ url: URL) -> URLRequest {
         var r = URLRequest(url: url, timeoutInterval: 60)
-        r.setValue("Sheaf/0.3.4", forHTTPHeaderField: "User-Agent")
+        r.setValue("Sheaf", forHTTPHeaderField: "User-Agent")
         return r
     }
 
@@ -123,6 +123,17 @@ func sources(for query: String) -> [Source] {
     return query.range(of: arxivFields, options: .regularExpression) != nil ? [.arxiv] : [.ieee, .arxiv]
 }
 private let doiPattern = #"10\.\d{4,9}/[^\s,]+"#, arxivFields = #"\b(ti|au|abs|cat|all|jr|co):"#
+
+func isDOI(_ s: String) -> Bool { s.range(of: "^\(doiPattern)$", options: .regularExpression) != nil }
+
+extension URLComponents {
+    /// URLComponents leaves a plus as it is, and servers read it as a space.
+    var address: URL {
+        var c = self
+        c.percentEncodedQuery = c.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        return c.url!
+    }
+}
 
 /// Takes turns, as each site has its best match first. A paper that is on both is shown once, from arXiv, which has the PDF.
 /// shortcut: only within one page of results, compare with the earlier pages when doubles turn up there.
@@ -178,7 +189,7 @@ public func ieeeURL(_ query: String, start: Int) -> URL {
     if let doi { filter = "doi:\(doi)" }
     c.queryItems = [URLQueryItem(name: "filter", value: filter), URLQueryItem(name: "rows", value: "\(Search.pageSize)"), URLQueryItem(name: "offset", value: "\(start)")]
     if doi == nil { c.queryItems!.append(URLQueryItem(name: "query.bibliographic", value: query)) }
-    return c.url!
+    return c.address
 }
 
 public func parseCrossref(_ data: Data) throws -> (hits: [Hit], total: Int) {

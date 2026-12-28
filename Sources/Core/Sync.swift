@@ -4,6 +4,8 @@ public struct SyncReport: Equatable {
     public var uploaded = 0, downloaded = 0, deletedOnServer = 0, movedToTrash = 0, conflicts = 0, skipped = 0
     /// Files the server refuses because of their size.
     public var tooLarge: [String] = []
+    /// Files the server turned down for another reason. They are tried again the next time.
+    public var refused: [String] = []
 }
 
 /// Raised before anything is deleted, so an emptied folder on one side cannot silently empty the other.
@@ -22,6 +24,25 @@ private struct SyncState: Codable {
 /// `conflicts/`, a file deleted elsewhere goes to the Trash, and an edit always beats a deletion, also for the PDFs of the edited entry.
 public func sync(_ library: Library, with dav: WebDAV, allowManyDeletions: Bool = false, progress: @escaping @MainActor (String) -> Void = { _ in }) async throws -> SyncReport {
     try await Syncer(library, dav).run(allowManyDeletions, progress)
+}
+
+extension Item {
+    /// Two versions of one entry, this one from the server. Notes, tags and the like of both are kept, as the app itself also
+    /// writes to entries when it looks papers up. `lost`: something else was changed on both sides, and only this side's is in it.
+    func joined(with mine: Item) -> (item: Item, lost: Bool) {
+        var all = self
+        all.complete(from: mine)
+        all.tags += mine.tags.filter { !all.tags.contains($0) }
+        all.collections += mine.collections.filter { !all.collections.contains($0) }
+        all.files += mine.files.filter { f in !all.files.contains { $0.id == f.id } }
+        if notes.isEmpty || mine.notes.contains(notes) { all.notes = mine.notes } else if !mine.notes.isEmpty, !notes.contains(mine.notes) { all.notes += "\n\n———\n\n" + mine.notes }
+        if published == nil, let p = mine.published { all.found(p) }
+        if let wrong = mine.dismissed, wrong.label == published?.label { all.dismissPublication() }
+        var rest = mine
+        rest.complete(from: all)
+        (rest.tags, rest.collections, rest.files, rest.notes, rest.published, rest.dismissed) = (all.tags, all.collections, all.files, all.notes, all.published, all.dismissed)
+        return (all, rest != all)
+    }
 }
 
 /// One sync. As an actor it can wait for several transfers at once while its bookkeeping stays one step at a time.
@@ -56,10 +77,12 @@ private actor Syncer {
         let before = try stat(path)
         try FileManager.default.copyItem(at: library.url(path), to: clone)
         let sha = try Layout.sha(clone)
-        let uploaded: String?
-        // One refused file must not hold up all the others.
-        do { uploaded = try await dav.upload(clone, to: path, replacing: replacing) } catch is TooLarge { return report.tooLarge.append(path) }
-        guard let tag = uploaded else {
+        // A damaged file must not replace the good one on the server. That one comes back instead.
+        guard Self.isIntact(clone, path) else {
+            if let replacing { try await merge(path, sha, replacing, retry: false) } else { report.skipped += 1 }
+            return
+        }
+        guard let tag = try await dav.upload(clone, to: path, replacing: replacing) else {
             // Someone else wrote it first.
             if let now = try await dav.tag(path) { try await merge(path, sha, now, retry: false) } else { report.skipped += 1 }
             return
@@ -76,13 +99,24 @@ private actor Syncer {
         if theirs == mine { return try record(path, theirs, tag) }
         let last = state.entries[path]?.sha
         if theirs == last, mine != nil, retry { return try await push(path, replacing: tag) }
-        let intact = path.hasPrefix("files/") ? Layout.isPDF(temp) : (try? Layout.decode(temp)) != nil
-        guard intact else { report.skipped += 1; return }
-        let conflict = mine != nil && mine != last
+        guard Self.isIntact(temp, path) else { report.skipped += 1; return }
+        var conflict = mine != nil && mine != last, joined = false
+        if conflict, path.hasPrefix("items/"), let old = try? Layout.decode(library.url(path)), var new = try? Layout.decode(temp) {
+            new.id = old.id  // it was read from a temporary name
+            let both = new.joined(with: old)
+            conflict = both.lost
+            if both.item != new { try Layout.encode(both.item).write(to: temp); joined = true }
+        }
         guard try await library.install(temp, at: path, expected: mine, keepCopy: conflict) else { report.skipped += 1; return }
         try record(path, theirs, tag)
         if conflict { report.conflicts += 1 } else { report.downloaded += 1 }
+        if joined {
+            state.entries[path]?.size = -1  // the local file is no longer what the server has
+            if retry { try await push(path, replacing: tag) }
+        }
     }
+
+    static func isIntact(_ file: URL, _ path: String) -> Bool { path.hasPrefix("files/") ? Layout.isPDF(file) : (try? Layout.decode(file)) != nil }
 
     func run(_ allowManyDeletions: Bool, _ progress: @escaping @MainActor (String) -> Void) async throws -> SyncReport {
         try await dav.prepare()
@@ -124,7 +158,7 @@ private actor Syncer {
                 func startNext() {
                     guard let path = waiting.popFirst() else { return }
                     let (mine, theirs) = (local[path], remote[path])
-                    group.addTask { try await self.settle(path, mine, theirs) }
+                    group.addTask { try await self.attempt(path, mine, theirs) }
                 }
                 for _ in 0..<Self.transfers { startNext() }
                 while try await group.next() != nil {
@@ -147,6 +181,11 @@ private actor Syncer {
 
     /// Few enough not to trip the limits of shared servers.
     static let transfers = 4
+
+    /// One refused file must not hold up all the others.
+    func attempt(_ path: String, _ mine: String?, _ theirs: String?) async throws {
+        do { try await settle(path, mine, theirs) } catch let e as Refused { if e.code == 413 { report.tooLarge.append(path) } else { report.refused.append(path) } }
+    }
 
     func settle(_ path: String, _ mine: String?, _ theirs: String?) async throws {
         try Task.checkCancellation()

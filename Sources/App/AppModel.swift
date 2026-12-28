@@ -18,10 +18,10 @@ final class AppModel: ObservableObject {
     var previous: String?
     var closed: [(ReaderTab, Int)] = []
     var hoveredTab: String?
-    @Published var filter = "" { didSet { sorted = nil; searchPDFs() } }
+    @Published var filter = "" { didSet { sorted = nil; searchPDFs(); dropHidden() } }
     /// Whether the filter also looks at the text of the PDFs, and the PDFs it found there.
     @Published var inPDFs = UserDefaults.standard.bool(forKey: "searchPDFs") { didSet { UserDefaults.standard.set(inPDFs, forKey: "searchPDFs"); searchPDFs() } }
-    @Published private var foundPDFs: Set<String> = [] { didSet { sorted = nil } }
+    @Published private var foundPDFs: Set<String> = [] { didSet { sorted = nil; dropHidden() } }
     private var searching: Task<Void, Never>?
     @Published var sort = [KeyPathComparator(\Item.added, order: .reverse)] { didSet { sorted = nil } }  // set by clicking a column
     /// `rows`, kept until something it depends on changes: every redraw asks for it.
@@ -52,7 +52,7 @@ final class AppModel: ObservableObject {
 
     init() {
         let root = ProcessInfo.processInfo.environment["PAPERLITE_HOME"].map { URL(fileURLWithPath: $0) }
-            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("PaperLite")  // the app's first name: libraries, settings and passwords stay where they are
+            ?? Library.moved(from: .homeDirectory.appending(path: "PaperLite"), to: .applicationSupportDirectory.appending(path: "Sheaf"))  // up to 0.3.4 it was in the home folder
         do { library = try Library(root: root) } catch {
             NSAlert(error: error).runModal()
             exit(1)
@@ -73,7 +73,10 @@ final class AppModel: ObservableObject {
         library.$items.sink { [weak self] _ in self?.sorted = nil }.store(in: &forward)
         library.objectWillChange.sink { [weak self] in
             self?.objectWillChange.send()
-            DispatchQueue.main.async { self?.dropStaleTabs() }  // after the change
+            DispatchQueue.main.async {  // after the change
+                self?.dropStaleTabs()
+                if let self, self.selection.count > 1 { self.dropHidden() }  // a single one may be being edited
+            }
         }.store(in: &forward)
         pdf.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }.store(in: &forward)
         if !library.unreadable.isEmpty { message = "有 \(library.unreadable.count) 个条目文件无法读取，已原样保留：\(library.unreadable.prefix(5).joined(separator: ", "))" }
@@ -95,13 +98,8 @@ final class AppModel: ObservableObject {
         return rows
     }
 
-    var placeName: String {
-        switch place {
-        case .search: "在线检索"
-        case .collection(let path): path.components(separatedBy: "/").last!
-        default: "全部文献"
-        }
-    }
+    /// What is not in the list is not selected: an export or a deletion would leave it out without a word.
+    private func dropHidden() { if !selection.isEmpty { selection.formIntersection(rows.map(\.id)) } }
 
     /// Every collection and its parents, with the number of entries in it.
     var collectionCounts: [String: Int] {
@@ -319,10 +317,12 @@ final class AppModel: ObservableObject {
             self.flash(done.isEmpty ? "已是最新" : "已同步：" + done.joined(separator: "，"))
             var problems: [String] = []
             if r.conflicts > 0 { problems.append("两边都改过的有 \(r.conflicts) 个：已采用服务器版本，本机版本保存在 \(self.library.url("conflicts").path)。") }
-            if !r.tooLarge.isEmpty {
-                let names = self.library.items.values.filter { $0.files.contains { r.tooLarge.contains("files/\($0.id).pdf") } }.map { "“\($0.shownTitle)”" }.sorted()
-                problems.append("服务器不收这么大的文件，有 \(r.tooLarge.count) 个 PDF 没有上传，其他的都已同步：\(names.joined(separator: "、"))")
+            @MainActor func names(_ paths: [String]) -> String {
+                let all = self.library.items.values.filter { item in paths.contains("items/\(item.id).json") || item.files.contains { paths.contains("files/\($0.id).pdf") } }.map { "“\($0.shownTitle)”" }.sorted()
+                return all.isEmpty ? "" : "：" + all.prefix(5).joined(separator: "、") + (all.count > 5 ? " 等" : "")
             }
+            if !r.tooLarge.isEmpty { problems.append("服务器不收这么大的文件，有 \(r.tooLarge.count) 个 PDF 没有上传，其他的都已同步\(names(r.tooLarge))") }
+            if !r.refused.isEmpty { problems.append("服务器拒绝了 \(r.refused.count) 个文件，其他的都已同步，下次会再试\(names(r.refused))") }
             if r.skipped > 0 { problems.append("跳过 \(r.skipped) 个，下次同步会再试。") }
             self.message = problems.isEmpty ? nil : problems.joined(separator: "\n")
         }

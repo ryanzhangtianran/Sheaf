@@ -111,18 +111,19 @@ struct TabBar: View {
                     Divider()
                     ForEach(m.tabs) { tab in Button(m.title(tab)) { m.select(tab.id) } }
                 } label: { Label("所有标签页", systemImage: "chevron.down").labelStyle(.iconOnly) }
-                    .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).frame(width: TabBar.height, height: TabBar.height).glass(Circle()).help("所有标签页")
+                    .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).imageScale(.small).frame(width: TabBar.button, height: TabBar.button).glass(Circle()).help("所有标签页")
             }
             Button { m.syncNow() } label: {
-                if m.status == nil { Image(systemName: "arrow.triangle.2.circlepath") } else { ProgressView().controlSize(.small).scaleEffect(0.8) }
-            }.buttonStyle(.plain).frame(width: TabBar.height, height: TabBar.height).glass(Circle()).disabled(m.status != nil).help("WebDAV 同步（⌘S）").accessibilityLabel("同步")
+                if m.status == nil { Image(systemName: "arrow.triangle.2.circlepath") } else { ProgressView().controlSize(.small).scaleEffect(0.7) }
+            }.buttonStyle(.plain).imageScale(.small).frame(width: TabBar.button, height: TabBar.button).glass(Circle()).disabled(m.status != nil).help("WebDAV 同步（⌘S）").accessibilityLabel("同步")
         }
-        .frame(height: TabBar.height).frame(height: 52)  // the system's toolbar row, which centres the close button
+        .frame(height: TabBar.height).frame(height: TabBar.row)
         .padding(.leading, 94).padding(.trailing, 12)
         .background(SidebarShade())  // or the sidebar's edge shows through the glass
     }
 
-    static let height: CGFloat = 36
+    static let height: CGFloat = 36, button: CGFloat = 28
+    static let row: CGFloat = 52  // centres the close button; the safe area below it is taller on macOS 27
 }
 
 extension View {
@@ -239,7 +240,7 @@ struct TabLabel: View {
         HStack(spacing: 5) {
             Image(systemName: icon).imageScale(iconOnly ? .medium : .small).foregroundStyle(iconOnly && on ? .primary : .secondary)
             if !iconOnly {
-                Text(title).font(.callout).lineLimit(1)
+                typeset(title).font(.callout).lineLimit(1)
                 Spacer(minLength: 0)
             }
             if let close, on || hover.on {
@@ -307,7 +308,6 @@ struct Reader: View {
 
 struct ReaderTools: View {
     @ObservedObject var pdf: PDFSession
-    @EnvironmentObject var m: AppModel
     @Binding var showInfo: Bool
 
     var body: some View {
@@ -317,9 +317,8 @@ struct ReaderTools: View {
             Divider().frame(height: 16)
             Button("高亮", systemImage: "highlighter") { pdf.highlight() }.help("高亮所选文字（⇧⌘H）")
             Button("移除高亮", systemImage: "eraser") { pdf.removeHighlight() }.help("移除所选文字上的高亮")
-            Button("翻译", systemImage: "translate") { m.translatePDF() }.help("翻译所选文字，没有选中时翻译本页（⌃⌘T）")
             Spacer()
-            BarField(prompt: "在 PDF 中查找", text: $pdf.query).onSubmit { pdf.findNext() }.frame(width: 220)
+            BarField(prompt: "在 PDF 中查找", text: $pdf.query, slim: true).imageScale(.medium).onSubmit { pdf.findNext() }.frame(width: 220)
             Button("信息和笔记", systemImage: "sidebar.right") { showInfo.toggle() }.help(showInfo ? "隐藏信息和笔记" : "显示信息和笔记")
         }
         .labelStyle(.iconOnly).buttonStyle(.borderless).imageScale(.large)

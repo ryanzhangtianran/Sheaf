@@ -5,6 +5,12 @@ public final class Draft: ObservableObject {
     public init() {}
 }
 
+/// There is no small period to go with the small digits of "π₀.₅": this makes one.
+public func typeset(_ s: String) -> Text {
+    let parts = s.replacingOccurrences(of: "(?<=[₀-₉])\\.(?=[₀-₉])", with: "\0", options: .regularExpression).components(separatedBy: "\0")
+    return parts.dropFirst().reduce(Text(verbatim: parts[0])) { $0 + Text(verbatim: ".").textScale(.secondary).baselineOffset(-1) + Text(verbatim: $1) }
+}
+
 /// Saves on every keystroke but keeps showing what was typed, so "a; " is not tidied away mid-word.
 public struct EditField: View {
     let label: String, prompt: String, long: Bool, value: String, shown: String
@@ -35,7 +41,7 @@ public struct EditField: View {
             } else {
                 let covered = !focused && shown != value  // `shown` lies over the real text until it is edited
                 TextField(label, text: $draft.text, prompt: Text(prompt), axis: .vertical).textFieldStyle(.plain)
-                    .overlay { if covered { Text(shown).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).background(Color(nsColor: .textBackgroundColor)).allowsHitTesting(false).accessibilityHidden(true) } }
+                    .overlay { if covered { typeset(shown).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).background(Color(nsColor: .textBackgroundColor)).allowsHitTesting(false).accessibilityHidden(true) } }
             }
         }
         .focused($focused)

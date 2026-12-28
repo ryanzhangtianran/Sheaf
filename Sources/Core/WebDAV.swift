@@ -1,6 +1,9 @@
 import Foundation
 
-struct TooLarge: Error {}
+/// The server turned down one file. The others may still go through.
+struct Refused: LocalizedError {
+    let code: Int, errorDescription: String?
+}
 
 /// Talks to one folder, `<server>/paperlite/`, and touches nothing else on the server.
 public final class WebDAV: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
@@ -64,7 +67,6 @@ public final class WebDAV: NSObject, URLSessionTaskDelegate, @unchecked Sendable
         let (_, response) = try await session.upload(for: r, fromFile: file)
         let http = response as? HTTPURLResponse
         if http?.statusCode == 412 { return nil }
-        if http?.statusCode == 413 { throw TooLarge() }
         guard let http, [200, 201, 204].contains(http.statusCode) else { throw failure(http?.statusCode ?? 0, "上传 \(path)") }
         return http.value(forHTTPHeaderField: "ETag") ?? ""
     }
@@ -122,13 +124,15 @@ public final class WebDAV: NSObject, URLSessionTaskDelegate, @unchecked Sendable
         return out
     }
 
-    private func failure(_ code: Int, _ action: String) -> Failure {
+    /// What concerns the whole server is a `Failure` and ends the sync.
+    private func failure(_ code: Int, _ action: String) -> Error {
         switch code {
-        case 401, 403: return Failure("WebDAV 登录失败或没有权限（\(code)）")
-        case 404, 409: return Failure("WebDAV 地址不存在，请检查网址（\(code)）")
+        case 401: return Failure("WebDAV 登录失败，请检查用户名和密码（401）")
+        case 403: return Refused(code: code, errorDescription: "WebDAV 没有权限（403）")
+        case 404, 409: return Refused(code: code, errorDescription: "WebDAV 地址不存在，请检查网址（\(code)）")
         case 429, 503: return Failure("服务器限制了请求频率，过一会儿再同步即可接着传（\(code)）")
         case 507: return Failure("WebDAV 空间不足")
-        default: return Failure("\(action)失败（\(code)）")
+        default: return Refused(code: code, errorDescription: "\(action)失败（\(code)）")
         }
     }
 

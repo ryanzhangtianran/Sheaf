@@ -90,6 +90,7 @@ func abbreviation(_ venue: String) -> String {
 private func recognise(_ venue: String) -> String {
     if venue.hasPrefix("Findings") { return "Findings" }  // of ACL, EMNLP: not the conference itself
     if venue.localizedCaseInsensitiveContains("workshop") { return venue }  // neither is "Computer Vision – ECCV 2024 Workshops"
+    if venue.range(of: #"AAAI(/ACM| \w+ Symposium| Symposium| Conference on (?!Artificial Intelligence(?! and)))"#, options: .regularExpression) != nil { return venue }  // other events of the same society
     if let j = journals.first(where: { $0.value.caseInsensitiveCompare(venue) == .orderedSame }) { return j.key }
     return conferences.first {
         venue.range(of: #"(?<![A-Za-z])\#($0.abbr)(?![A-Za-z])"#, options: .regularExpression) != nil
@@ -159,9 +160,9 @@ func parseOpenReview(_ data: Data, title: String) throws -> Publication? {
 }
 
 extension Publication {
-    /// A Crossref record. Preprint servers register DOIs there as well.
+    /// A Crossref record. Preprint servers and workshops register DOIs there as well.
     init?(_ record: Item) {
-        guard record.type != "preprint", !record.venue.isEmpty, !record.year.isEmpty else { return nil }
+        guard record.type != "preprint", !record.venue.localizedCaseInsensitiveContains("workshop"), !record.venue.isEmpty, !record.year.isEmpty else { return nil }
         self.init(venue: record.venue, year: record.year, type: record.type, volume: record.volume, issue: record.issue, pages: record.pages, doi: record.doi, url: record.url, source: "Crossref")
     }
     /// A record found by searching for the title. Other papers can have the same one.
@@ -193,7 +194,7 @@ extension Search {
             c.queryItems = [URLQueryItem(name: "id_list", value: chunk.joined(separator: ",")), URLQueryItem(name: "max_results", value: "\(chunk.count)")]
             if let found = try await attempt("arXiv", { try parseArxivDOIs(try await patient(request(c.url!), every: 3)) }) { added.merge(found) { $1 } }
         }
-        for chunk in items.compactMap({ item in (arxiv(item).map { "ARXIV:" + $0 } ?? item.publisherDOI.map { "DOI:" + $0 }).map { (item.id, $0) } }).chunks(of: 400) {
+        for chunk in items.compactMap({ item in (arxiv(item).map { "ARXIV:" + $0 } ?? item.publisherDOI.flatMap { isDOI($0) ? "DOI:" + $0 : nil }).map { (item.id, $0) } }).chunks(of: 400) {
             var r = request(URL(string: "https://api.semanticscholar.org/graph/v1/paper/batch?fields=externalIds")!)
             r.httpMethod = "POST"
             r.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -202,7 +203,7 @@ extension Search {
             for ((id, _), paper) in zip(chunk, found) { if let paper { (doi[id], dblp[id]) = (paper.doi, paper.dblp) } }
         }
         for item in items {
-            doi[item.id] = [item.doi, doi[item.id] ?? "", arxiv(item).flatMap { added[$0] } ?? ""].first { !$0.isEmpty && !$0.lowercased().contains("arxiv") }
+            doi[item.id] = [item.doi, doi[item.id] ?? "", arxiv(item).flatMap { added[$0] } ?? ""].first { isDOI($0) && !$0.lowercased().contains("arxiv") }  // a wrong one would have the whole request refused
         }
 
         var records: [String: Publication] = [:]
@@ -227,12 +228,12 @@ extension Search {
             if p == nil {
                 var c = URLComponents(string: "https://api2.openreview.net/notes/search")!
                 c.queryItems = ["term": item.title, "type": "terms", "content": "title", "source": "forum", "limit": "10"].map { URLQueryItem(name: $0, value: $1) }
-                if let found = try await attempt("OpenReview", { try parseOpenReview(try await patient(request(c.url!), every: 3), title: item.title) }) { p = found } else { answered = false }
+                if let found = try await attempt("OpenReview", { try parseOpenReview(try await patient(request(c.address), every: 3), title: item.title) }) { p = found } else { answered = false }
             }
             var c = URLComponents(string: "https://api.crossref.org/works")!
             // Without the author and the filter, supplements and papers with similar titles can push the right record out of the results.
             c.queryItems = ["query.bibliographic": readable(item.title), "query.author": item.creators.first?.full ?? "", "filter": "type:proceedings-article,type:journal-article,type:book-chapter", "rows": "20"].filter { !$0.value.isEmpty }.map { URLQueryItem(name: $0, value: $1) }
-            if let found = try await attempt("Crossref", { try parseCrossref(try await patient(request(c.url!), every: 1)).hits.compactMap { Publication($0.item, of: item) } }) { p = p.map { $0.completed(from: found) } ?? found.first } else { answered = false }
+            if let found = try await attempt("Crossref", { try parseCrossref(try await patient(request(c.address), every: 1)).hits.compactMap { Publication($0.item, of: item) } }) { p = p.map { $0.completed(from: found) } ?? found.first } else { answered = false }
             if answered || p != nil { await settled([item.id: p]) }
         }
         if !failed.isEmpty { throw Failure("\(failed.joined(separator: "、")) 没有回应，有些文章可能没查全，请过一会儿再试。") }

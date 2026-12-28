@@ -23,7 +23,7 @@ cat > $app/Contents/Info.plist <<'P'
 <key>CFBundleExecutable</key><string>Sheaf</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.3.4</string>
+<key>CFBundleShortVersionString</key><string>0.3.5</string>
 <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
 <key>LSMinimumSystemVersion</key><string>14.4</string>
 <key>NSHighResolutionCapable</key><true/>
