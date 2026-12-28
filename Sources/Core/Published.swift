@@ -9,6 +9,15 @@ public struct Publication: Codable, Hashable {
     /// Who says so.
     public var source: String
 
+    /// Earlier versions took the authors' word on arXiv for it.
+    public var isFromAuthors: Bool { source == "作者在 arXiv 的说明" }
+    /// The publisher's record of the same event, which may be dated a year later. A journal version is another paper.
+    func completed(from records: [Publication]) -> Publication {
+        guard var p = records.first(where: { $0.short == short }) else { return self }
+        p.year = year
+        return p
+    }
+
     /// "ICLR"
     public var short: String { abbreviation(venue) }
     /// "ICLR 2026"
@@ -36,10 +45,11 @@ extension Item {
     }
     public mutating func dismissPublication() { (published, dismissed) = (nil, published) }
     /// Where to look for this paper in print: "ICLR 2026", or the journal or "arXiv" as entered.
-    public var outlet: String { published?.label ?? (venue.isEmpty && !arxiv.isEmpty ? "arXiv" : abbreviation(venue)) }
+    public var outlet: (name: String, year: String) { published.map { ($0.short, $0.year) } ?? (venue.isEmpty && !arxiv.isEmpty ? "arXiv" : abbreviation(venue), year) }
+    public var outletLabel: String { outlet.name.isEmpty ? "" : "\(outlet.name) \(outlet.year)" }
     public var isPublished: Bool { published.map { !$0.doi.isEmpty } ?? false }
     /// Whether to look again by itself: never for a paper that is settled, or that is still only the name of a file.
-    public func isDue(lastChecked: Date?) -> Bool { !isPublished && !isUnidentified && (lastChecked ?? .distantPast).timeIntervalSinceNow < -7 * 86400 }
+    public func isDue(lastChecked: Date?) -> Bool { published?.isFromAuthors == true || !isPublished && !isUnidentified && (lastChecked ?? .distantPast).timeIntervalSinceNow < -7 * 86400 }
     /// arXiv gives every preprint a DOI too, which says nothing about publication.
     var publisherDOI: String? { doi.isEmpty || doi.lowercased().contains("arxiv") ? nil : doi }
 }
@@ -87,25 +97,6 @@ private func recognise(_ venue: String) -> String {
     }?.abbr ?? venue
 }
 
-/// Authors announce acceptance in free text: "Accepted to ICRA 2026", "AAAI-27", "... Systems (IROS) 2026".
-/// Anything that might mean something else is left for the other sources.
-func acceptance(in note: String) -> (abbr: String, name: String, year: String)? {
-    let doubt = #"(?i)\b(submitted|submission|under review|in review|reject\w*|workshops?|challenge|competition|exten\w+|previous\w*|prior|journal version|findings|withdr\w+|declined|not (yet )?(been )?(accepted|published))\b"#
-    guard note.range(of: doubt, options: .regularExpression) == nil else { return nil }
-    func first(_ pattern: String) -> String? {
-        guard let r = try? NSRegularExpression(pattern: pattern), let m = r.firstMatch(in: note, range: NSRange(note.startIndex..., in: note)), let g = Range(m.range(at: 1), in: note) else { return nil }
-        return String(note[g])
-    }
-    for c in conferences {
-        let abbr = c.abbr == "NeurIPS" ? "(?:NeurIPS|NIPS)" : c.abbr, name = NSRegularExpression.escapedPattern(for: c.name.replacingOccurrences(of: "Advances in ", with: ""))
-        if let y = first(#"(?<![A-Za-z])\#(abbr)[)\s:,'’-]{0,3}(20\d\d)(?!\d)"#) ?? first(#"(?<![A-Za-z])\#(abbr)\s?['’-](\d\d)(?!\d)"#)
-            ?? first(#"(20\d\d)[^.;]{0,100}\(\#(abbr)\)"#) ?? first(#"(?i:\#(name)),?\s(20\d\d)(?!\d)"#) {
-            return (c.abbr, c.name, y.count == 2 ? "20" + y : y)
-        }
-    }
-    return nil
-}
-
 /// "conf/iclr/WangZZ26" -> ICLR 2026. Semantic Scholar's own year is the preprint's, so it is not used.
 func publication(dblp key: String) -> Publication? {
     let p = key.split(separator: "/")
@@ -115,16 +106,17 @@ func publication(dblp key: String) -> Publication? {
 }
 
 func sameTitle(_ a: String, _ b: String) -> Bool {
-    func key(_ s: String) -> String { plainText(s).lowercased().filter { $0.isLetter || $0.isNumber } }
+    func key(_ s: String) -> String { plainText(readable(s)).precomposedStringWithCompatibilityMapping.lowercased().filter { $0.isLetter || $0.isNumber } }
     return !key(a).isEmpty && key(a) == key(b)
 }
 
-func parseArxivNotes(_ data: Data) throws -> [String: (note: String, doi: String)] {
+/// The DOIs that authors have added to their preprints.
+func parseArxivDOIs(_ data: Data) throws -> [String: String] {
     let xml = try XMLDocument(data: data)
-    var out: [String: (String, String)] = [:]
+    var out: [String: String] = [:]
     for e in try xml.nodes(forXPath: "//*[local-name()='entry']") {
-        func text(_ name: String) -> String { ((try? e.nodes(forXPath: "*[local-name()='\(name)']"))?.first?.stringValue ?? "").split(whereSeparator: \.isWhitespace).joined(separator: " ") }
-        if let id = arxivID(text("id")) { out[id] = ([text("journal_ref"), text("comment")].filter { !$0.isEmpty }.joined(separator: ". "), text("doi")) }
+        func text(_ name: String) -> String { ((try? e.nodes(forXPath: "*[local-name()='\(name)']"))?.first?.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
+        if let id = arxivID(text("id")) { out[id] = text("doi") }
     }
     return out
 }
@@ -195,11 +187,11 @@ extension Search {
         }
         func arxiv(_ item: Item) -> String? { item.arxiv.isEmpty ? nil : arxivID("arxiv:" + item.arxiv) }
 
-        var notes: [String: (note: String, doi: String)] = [:], doi: [String: String] = [:], dblp: [String: String] = [:]
+        var added: [String: String] = [:], doi: [String: String] = [:], dblp: [String: String] = [:]
         for chunk in Set(items.compactMap(arxiv)).sorted().chunks(of: 100) {
             var c = URLComponents(string: "https://export.arxiv.org/api/query")!
             c.queryItems = [URLQueryItem(name: "id_list", value: chunk.joined(separator: ",")), URLQueryItem(name: "max_results", value: "\(chunk.count)")]
-            if let found = try await attempt("arXiv", { try parseArxivNotes(try await patient(request(c.url!), every: 3)) }) { notes.merge(found) { $1 } }
+            if let found = try await attempt("arXiv", { try parseArxivDOIs(try await patient(request(c.url!), every: 3)) }) { added.merge(found) { $1 } }
         }
         for chunk in items.compactMap({ item in (arxiv(item).map { "ARXIV:" + $0 } ?? item.publisherDOI.map { "DOI:" + $0 }).map { (item.id, $0) } }).chunks(of: 400) {
             var r = request(URL(string: "https://api.semanticscholar.org/graph/v1/paper/batch?fields=externalIds")!)
@@ -210,7 +202,7 @@ extension Search {
             for ((id, _), paper) in zip(chunk, found) { if let paper { (doi[id], dblp[id]) = (paper.doi, paper.dblp) } }
         }
         for item in items {
-            doi[item.id] = [item.doi, doi[item.id] ?? "", arxiv(item).flatMap { notes[$0]?.doi } ?? ""].first { !$0.isEmpty && !$0.lowercased().contains("arxiv") }
+            doi[item.id] = [item.doi, doi[item.id] ?? "", arxiv(item).flatMap { added[$0] } ?? ""].first { !$0.isEmpty && !$0.lowercased().contains("arxiv") }
         }
 
         var records: [String: Publication] = [:]
@@ -221,27 +213,29 @@ extension Search {
             for hit in found { records[hit.item.doi.lowercased()] = Publication(hit.item) }
         }
 
-        var done: [String: Publication?] = [:], rest: [Item] = []
+        var done: [String: Publication?] = [:], rest: [(Item, Publication?)] = []
         for item in items {
-            if let p = doi[item.id].flatMap({ records[$0.lowercased()] }) ?? dblp[item.id].flatMap(publication(dblp:)) { done[item.id] = p }
-            else if let a = arxiv(item).flatMap({ notes[$0]?.note }).flatMap(acceptance) { done[item.id] = Publication(venue: a.name, year: a.year, source: "作者在 arXiv 的说明") }
-            else if item.published == nil || items.count == 1 { rest.append(item) }
-            else { done.updateValue(item.published, forKey: item.id) }
+            if let p = doi[item.id].flatMap({ records[$0.lowercased()] }) { done[item.id] = p; continue }
+            let earlier = items.count > 1 && item.published?.isFromAuthors == false ? item.published : nil
+            rest.append((item, dblp[item.id].flatMap(publication(dblp:)) ?? earlier))
         }
         await settled(done)
 
-        for item in rest {
-            var c = URLComponents(string: "https://api2.openreview.net/notes/search")!
-            c.queryItems = ["term": item.title, "type": "terms", "content": "title", "source": "forum", "limit": "10"].map { URLQueryItem(name: $0, value: $1) }
-            var p = try await attempt("OpenReview") { try parseOpenReview(try await patient(request(c.url!), every: 3), title: item.title) }
-            if p == .some(nil) {  // a publisher's record often comes long before anyone links it to the preprint
-                var c = URLComponents(string: "https://api.crossref.org/works")!
-                c.queryItems = [URLQueryItem(name: "query.bibliographic", value: item.title), URLQueryItem(name: "rows", value: "5")]
-                p = try await attempt("Crossref") { try parseCrossref(try await patient(request(c.url!), every: 1)).hits.lazy.compactMap { Publication($0.item, of: item) }.first }
+        // Then what is left, one by one: where it was accepted, and the publisher's record with DOI and pages.
+        for (item, known) in rest {
+            var p = known, answered = true
+            if p == nil {
+                var c = URLComponents(string: "https://api2.openreview.net/notes/search")!
+                c.queryItems = ["term": item.title, "type": "terms", "content": "title", "source": "forum", "limit": "10"].map { URLQueryItem(name: $0, value: $1) }
+                if let found = try await attempt("OpenReview", { try parseOpenReview(try await patient(request(c.url!), every: 3), title: item.title) }) { p = found } else { answered = false }
             }
-            if let p { await settled([item.id: p]) }
+            var c = URLComponents(string: "https://api.crossref.org/works")!
+            // Without the author and the filter, supplements and papers with similar titles can push the right record out of the results.
+            c.queryItems = ["query.bibliographic": readable(item.title), "query.author": item.creators.first?.full ?? "", "filter": "type:proceedings-article,type:journal-article,type:book-chapter", "rows": "20"].filter { !$0.value.isEmpty }.map { URLQueryItem(name: $0, value: $1) }
+            if let found = try await attempt("Crossref", { try parseCrossref(try await patient(request(c.url!), every: 1)).hits.compactMap { Publication($0.item, of: item) } }) { p = p.map { $0.completed(from: found) } ?? found.first } else { answered = false }
+            if answered || p != nil { await settled([item.id: p]) }
         }
-        if !failed.isEmpty { throw Failure("\(failed.joined(separator: "、")) 没有回应，有些文章可能没核对全，请过一会儿再试。") }
+        if !failed.isEmpty { throw Failure("\(failed.joined(separator: "、")) 没有回应，有些文章可能没查全，请过一会儿再试。") }
     }
 }
 

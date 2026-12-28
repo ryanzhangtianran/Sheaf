@@ -41,7 +41,7 @@ final class AppModel: ObservableObject {
     @Published private(set) var stop: (() -> Void)?
     /// When each entry was last looked up online.
     @Published private(set) var checked = UserDefaults.standard.dictionary(forKey: "checked") as? [String: Date] ?? [:] { didSet { UserDefaults.standard.set(checked, forKey: "checked") } }
-    private var checking = false
+    private var checking = false, asked: Set<String> = []
     @Published private(set) var lastSync = UserDefaults.standard.object(forKey: "lastSync") as? Date { didSet { UserDefaults.standard.set(lastSync, forKey: "lastSync") } }
     @Published var message: String?  // a problem, shown above the page until dismissed
     @Published var note: String?  // a result worth a glance, shown next to the tabs for a few seconds
@@ -116,6 +116,7 @@ final class AppModel: ObservableObject {
         }
         return counts
     }
+    var collections: [String] { collectionCounts.keys.sorted { $0.localizedStandardCompare($1) == .orderedAscending } }
 
     var current: Item? { selection.count == 1 ? library.items[selection.first!] : nil }
     var selected: [Item] { rows.filter { selection.contains($0.id) } }
@@ -221,7 +222,11 @@ final class AppModel: ObservableObject {
             }
         }
         if !urls.isEmpty { addPDFs(urls, into: collection) }
-        ids.formIntersection(library.items.keys)  // any text can be dropped
+        file(ids, into: collection)
+    }
+
+    func file(_ ids: Set<String>, into collection: String) {
+        let ids = ids.intersection(library.items.keys)  // any text can be dropped
         let new = ids.filter { library.items[$0]?.collections.contains(collection) == false }
         for id in new { edit(id) { $0.collections.append(collection) } }
         if !ids.isEmpty { flash(new.isEmpty ? "已经在这个分类里了" : "\(new.count) 篇已加入“\(collection.components(separatedBy: "/").last!)”") }
@@ -256,20 +261,29 @@ final class AppModel: ObservableObject {
         guard !todo.isEmpty else { return }
         run("正在识别 PDF…", stoppable: true) { [library] in
             defer { self.checkByItself() }
-            let known = await Task.detached { Dictionary(uniqueKeysWithValues: todo.map { item in (item.id, autoreleasepool { clues(in: library.url(item.files[0]), name: item.files[0].name) }) }) }.value
             var found: [String: Item] = [:], done = 0
-            let failed = try await Search.shared.identify(known) { id, item in
+            let failed = try await self.complete(todo) { id, item in
                 done += 1
                 self.status = "正在识别 PDF \(done)/\(todo.count)"
-                guard let item else { return }
                 found[id] = item
-                if self.current?.id == id { EditField.endEditing() }  // or the next keystroke would bring the old text back
-                self.edit(id) { $0.complete(from: item) }
             }
             let twice = found.filter { id, item in library.items.values.contains { $0.id != id && $0.isSamePaper(as: item) } }.count
             if let problem = failed.values.first { throw Failure("有 \(failed.count) 个 PDF 没有查到：\(problem.localizedDescription)。稍后可以右键点它们，选“识别 PDF 信息”重试。") }
             self.flash((found.isEmpty ? "没有查到这是哪篇文章" : "识别出 \(found.count) 篇" + (found.count < todo.count ? "，\(todo.count - found.count) 篇没有查到" : "")) + (twice > 0 ? "，其中 \(twice) 篇在库里有重复" : ""))
         }
+    }
+
+    private func complete(_ todo: [Item], settled: (String, Item?) -> Void) async throws -> [String: Error] {
+        let known = await Task.detached { [library] in Dictionary(uniqueKeysWithValues: todo.map { item in (item.id, autoreleasepool { clues(in: library.url(item.files[0]), name: item.files[0].name) }) }) }.value
+        let failed = try await Search.shared.identify(known) { id, item in
+            if let item {
+                if self.current?.id == id { EditField.endEditing() }  // or the next keystroke would bring the old text back
+                self.edit(id) { $0.complete(from: item) }
+            }
+            settled(id, item)
+        }
+        for (id, clue) in known where failed[id] == nil && !clue.made.isEmpty && library.items[id]?.isUndated == true { edit(id) { $0.date = clue.made } }
+        return failed
     }
 
     func importFromZotero() {
@@ -317,50 +331,54 @@ final class AppModel: ObservableObject {
     /// Several selected entries, or everything in the list.
     var batch: [Item] { selection.count > 1 ? selected : rows }
 
-    /// Results are saved as they arrive, so stopping halfway loses nothing.
+    /// One paper is looked up right away, a list in the background.
     func checkPublished(_ items: [Item]) {
-        let todo = items.count == 1 ? items : items.filter { !$0.isPublished }
-        guard !todo.isEmpty else { return flash("都已正式发表") }
-        let known = items.filter { $0.published != nil }.count
-        run("正在核对录用…", stoppable: true) {
-            var done = 0
-            defer {
-                let found = items.filter { self.library.items[$0.id]?.published != nil }.count
-                if items.count == 1 { self.flash(found == 1 ? "已正式发表" : "没有查到录用记录") }
-                else { self.flash("\(items.count) 篇里有 \(found) 篇已录用" + (found > known ? "，新查到 \(found - known) 篇" : "") + (done < todo.count ? "，还有 \(todo.count - done) 篇没核对" : "")) }
-            }
-            try await Search.shared.publications(of: todo) { results in
-                self.keep(results, askedAgain: items.count == 1)
-                done += results.count
-                self.status = "正在核对录用 \(done)/\(todo.count)"
+        if let item = items.first, items.count == 1 {
+            return run("正在查这篇是否已录用…") {
+                try await Search.shared.publications(of: items) { self.keep($0, askedAgain: true) }
+                self.flash(self.library.items[item.id]?.published.map { "这篇已被 \($0.label) 录用" } ?? "没查到这篇被录用")
             }
         }
+        let todo = items.filter { !$0.isPublished }
+        guard !todo.isEmpty else { return flash("这些文章都已正式发表") }
+        asked.formUnion(todo.map(\.id))
+        flash("正在后台查 \(todo.count) 篇是否已录用")
+        checkByItself()
     }
 
     private func keep(_ results: [String: Publication?], askedAgain: Bool = false) {
-        for (id, found) in results { if let found { edit(id) { $0.found(found, askedAgain: askedAgain) } } }
+        for (id, found) in results {
+            if let found { edit(id) { $0.found(found, askedAgain: askedAgain) } }
+            else if library.items[id]?.published?.isFromAuthors == true { edit(id) { $0.published = nil } }
+        }
         checked.merge(results.mapValues { _ in Date() }) { $1 }
     }
 
-    /// After an import or a sync. It takes minutes for a large library, so other jobs can run meanwhile, and what is
-    /// not answered now is asked again the next time.
+    /// After an import or a sync, or when asked. It takes minutes for a large library, so other jobs can run meanwhile,
+    /// and what is not answered now is asked again the next time.
     private func checkByItself() {
         guard !checking else { return }  // it picks up what has been added since
         checking = true
         Task {
-            var tried = Set<String>(), new = 0
+            var tried = Set<String>(), dated = Set<String>(), answered = Set<String>(), new = 0
             while true {
-                let todo = library.items.values.filter { $0.isDue(lastChecked: checked[$0.id]) && !tried.contains($0.id) }
+                let undated = library.items.values.filter { $0.isUndated && !dated.contains($0.id) }
+                dated.formUnion(undated.map(\.id))
+                if !undated.isEmpty { _ = try? await complete(undated) { _, _ in } }  // first, as the arXiv number helps below
+                let todo = library.items.values.filter { ($0.isDue(lastChecked: checked[$0.id]) || asked.contains($0.id)) && !tried.contains($0.id) }
                 if todo.isEmpty { break }
                 tried.formUnion(todo.map(\.id))
                 try? await Search.shared.publications(of: todo) { results in
-                    let before = results.keys.filter { self.library.items[$0]?.published != nil }.count
+                    let open = results.keys.filter { self.library.items[$0]?.published == nil }
                     self.keep(results)
-                    new += results.keys.filter { self.library.items[$0]?.published != nil }.count - before
+                    answered.formUnion(results.keys)
+                    new += open.filter { self.library.items[$0]?.published != nil }.count
                 }
             }
             checking = false
-            if new > 0 { flash("新查到 \(new) 篇已录用") }
+            let missed = asked.subtracting(answered).count
+            if new > 0 || !asked.isEmpty { flash("查了 \(answered.count) 篇，" + (new > 0 ? "新发现 \(new) 篇已录用" : "没有新录用的") + (missed > 0 ? "，还有 \(missed) 篇没查成" : "")) }
+            asked = []
         }
     }
 

@@ -42,7 +42,7 @@ public struct Item: Codable, Hashable, Identifiable {
     public var added = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
     public init() {}
 
-    public var year: String { String(date.prefix(4)) }
+    public var year: String { String((date.isEmpty ? published?.year ?? "" : date).prefix(4)) }
     public var authors: String { creators.map(\.last).joined(separator: ", ") }
 
     public func matches(_ query: String) -> Bool {

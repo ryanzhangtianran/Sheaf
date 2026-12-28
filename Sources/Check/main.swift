@@ -65,7 +65,11 @@ func makePDF(_ text: String) throws -> URL {
     dropped.complete(from: record)
     expect(half && !dropped.canBeCompleted && dropped.date == "2024" && dropped.type == "preprint", "an entry with only title and authors is completed too")
     (dropped.venue, dropped.arxiv) = ("", "2407.01812")
-    expect(dropped.outlet == "arXiv", "a preprint without a venue is from arXiv")
+    expect(dropped.outletLabel == "arXiv 2024", "a preprint without a venue is from arXiv")
+    dropped.date = ""
+    let noYear = dropped.isUndated
+    dropped.published = Publication(venue: "V", year: "2026", source: "DBLP")
+    expect(noYear && !dropped.isUndated && dropped.year == "2026", "a paper without a date has the year it was published")
     let atom = #"<feed><entry><id>http://arxiv.org/abs/2606.02800v1</id><title>T</title><author><name>NVIDIA</name></author><author><name>:</name></author><author><name>Jane Doe</name></author></entry></feed>"#
     expect(try parseArxiv(Data(atom.utf8)).hits.first?.item.creators.map(\.full) == ["NVIDIA", "Jane Doe"], "a colon is not an author")
     expect(arxivID("arXiv:cond-mat/0207270") == "cond-mat/0207270", "old arXiv id")
@@ -122,11 +126,13 @@ func makePDF(_ text: String) throws -> URL {
     let old = [Creator(first: "Jur", last: "van den Berg"), Creator(first: "", last: "NVIDIA Research")]
     expect(Creator.list("Jur van den Berg; Ada B. Lovelace; NVIDIA Research; ", keeping: old) == [old[0], Creator(first: "Ada B.", last: "Lovelace"), old[1]], "adding an author leaves the other names alone")
 
-    let says = { (note: String) in acceptance(in: note).map { "\($0.abbr) \($0.year)" } }
-    expect(says("Accepted for oral presentation at AAAI-27 (Main Track). 23 pages") == "AAAI 2027" && says("Accepted at ICLR2026") == "ICLR 2026"
-        && says("Published in Intelligent Robots and Systems (IROS) 2026. Code: x") == "IROS 2026" && says("the 2024 IEEE International Conference on Robotics and Automation (ICRA)") == "ICRA 2024"
-        && says("International Conference on Machine Learning 2026") == "ICML 2026" && says("ICRA 2025 accepted paper. Main Paper 7 pages") == "ICRA 2025", "acceptance is read from authors' notes")
-    expect(["Submitted to CoRL 2024", "NeurIPS 2026 Workshop: Post-Training", "Extended version of our CVPR 2024 paper", "ICRA 10 pages", "24 pages, 14 figures", "MIRACL 2025", "Not accepted at ICLR 2025", "Withdrawn from ICLR 2025", "Findings of ACL 2025"].allSatisfy { says($0) == nil }, "other notes are not taken for acceptance")
+    let forum2025 = Publication(venue: "Advances in Neural Information Processing Systems", year: "2025", url: "https://openreview.net/forum?id=x", source: "OpenReview")
+    let journal = Publication(venue: "The International Journal of Robotics Research", year: "2026", doi: "10.1/j", source: "Crossref"), record38 = Publication(venue: "Advances in Neural Information Processing Systems 38", year: "2026", pages: "1-9", doi: "10.1/n", source: "Crossref")
+    let full = forum2025.completed(from: [journal, record38])
+    expect(full.label == "NeurIPS 2025" && full.doi == "10.1/n" && full.pages == "1-9" && forum2025.completed(from: [journal]) == forum2025, "an acceptance gets the publisher's record of the same conference")
+    expect(sameTitle("$π_{0}$: A Flow Model", "π₀: A Flow Model") && sameTitle("$\\pi_0$: A Flow Model", "π0: A flow model") && !sameTitle("π₀.₅: A Flow Model", "π₀: A Flow Model"), "titles are compared as they read")
+    var told = Item(); (told.creators, told.published) = ([Creator(full: "A B")], Publication(venue: "Conference on Robot Learning", year: "2025", source: "作者在 arXiv 的说明"))
+    expect(told.isDue(lastChecked: Date()), "what only the authors said is looked up again")
     expect(publication(dblp: "conf/iclr/WangZZCZLCPSH26")?.label == "ICLR 2026" && publication(dblp: "conf/corl/LongCWZ024")?.label == "CoRL 2024" && publication(dblp: "conf/uai/HeckermanGC95")?.label == "UAI 1995" && publication(dblp: "journals/corr/abs-2502-01143") == nil, "DBLP keys give venue and year, preprints do not count")
     func printed(_ title: String, by last: String, in venue: String) -> String? {
         var mine = Item(), hit = Item()

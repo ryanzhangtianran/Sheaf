@@ -6,6 +6,9 @@ struct SheafApp: App {
     @NSApplicationDelegateAdaptor(Delegate.self) var delegate
     @StateObject var m = AppModel()
 
+    /// With a mouse connected macOS shows wide scroll bars all the time. In this app they are thin and only there while scrolling.
+    init() { UserDefaults.standard.set("WhenScrolling", forKey: "AppleShowScrollBars") }
+
     var body: some Scene {
         Window("Sheaf", id: "main") {
             ContentView().environmentObject(m).onAppear { delegate.model = m }
@@ -16,7 +19,7 @@ struct SheafApp: App {
             CommandGroup(replacing: .newItem) {
                 Button("添加 PDF…") { pickPDFs { m.addPDFs($0) } }.keyboardShortcut("o")
                 Button("导出 BibTeX…") { m.exportBibTeX(m.batch) }.keyboardShortcut("e")
-                Button("联网核对录用") { m.checkPublished(m.batch) }.keyboardShortcut("k").disabled(m.status != nil)
+                Button("查是否已录用") { m.checkPublished(m.batch) }.keyboardShortcut("k").disabled(m.status != nil)
                 Divider()
                 Button("WebDAV 同步") { m.syncNow() }.keyboardShortcut("s")
             }
@@ -168,7 +171,7 @@ struct Sidebar: View {
             Label("全部文献", systemImage: "books.vertical").badge(m.library.items.count).padding(.vertical, 3).tag(Place.all)
             Label("在线检索", systemImage: "globe").padding(.vertical, 3).tag(Place.search)
             Section("分类") {
-                ForEach(counts.keys.sorted { $0.localizedStandardCompare($1) == .orderedAscending }, id: \.self) { path in
+                ForEach(m.collections, id: \.self) { path in
                     CollectionRow(path: path).badge(counts[path] ?? 0).tag(Place.collection(path))
                 }
             }
@@ -187,6 +190,24 @@ struct CollectionRow: View {
             .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
             .background { RoundedRectangle(cornerRadius: 5).fill(Color.accentColor.opacity(target.on ? 0.3 : 0)).padding(.horizontal, -4) }
             .dropDestination(for: Dropped.self) { dropped, _ in guard m.active == nil else { return false }; m.drop(dropped, into: path); return true } isTargeted: { target.on = $0 }
+    }
+}
+
+/// Puts entries into collections and takes them out again; a tick shows where all of them are.
+struct CollectionMenu: View {
+    @EnvironmentObject var m: AppModel
+    let ids: Set<String>
+
+    var body: some View {
+        Menu("放进分类", systemImage: "folder.badge.plus") {
+            ForEach(m.collections, id: \.self) { path in
+                Toggle(path, isOn: Binding { ids.allSatisfy { m.library.items[$0]?.collections.contains(path) == true } } set: { on in
+                    if on { return m.file(ids, into: path) }
+                    for id in ids { m.edit(id) { $0.collections.removeAll { $0 == path } } }
+                    m.flash("\(ids.count) 篇已移出“\(path.components(separatedBy: "/").last!)”")
+                })
+            }
+        }.disabled(m.collections.isEmpty)
     }
 }
 
@@ -314,24 +335,25 @@ struct ItemTable: View, Equatable {
 
     var body: some View {
         Table(of: Item.self, selection: Binding { m.selection } set: { m.selection = $0 }, sortOrder: Binding { m.sort } set: { m.sort = $0 }) {
+            // At launch the columns get their ideal widths and are only ever stretched, so with the info column open more would not fit.
             TableColumn("标题", value: \.shownTitle, comparator: .localizedStandard) { item in
                 HStack(spacing: 6) {
                     Image(systemName: "doc.text.fill").imageScale(.small).foregroundStyle(.secondary).opacity(item.files.isEmpty ? 0 : 1).accessibilityLabel("有 PDF").accessibilityHidden(item.files.isEmpty)
                     Text(item.shownTitle).lineLimit(1)
                 }.frame(minHeight: 28).help(item.shownTitle)  // sets the height of the row
-            }.width(min: 200, ideal: 220, max: wide ? 860 : nil)
-            TableColumn("作者", value: \.authors, comparator: .localizedStandard) { Text($0.byline).lineLimit(1).foregroundStyle(.secondary) }.width(min: 80, ideal: 130, max: wide ? 240 : 170)  // the tight limits leave spare width to the title
-            TableColumn("年份", value: \.year) { Text($0.year).foregroundStyle(.secondary) }.width(min: 44, ideal: 50, max: wide ? 80 : 52)
-            TableColumn("出处", value: \.outlet, comparator: .localizedStandard) { item in
+            }.width(min: 200, ideal: 200, max: wide ? 860 : nil)
+            TableColumn("作者", value: \.authors, comparator: .localizedStandard) { Text($0.byline).lineLimit(1).foregroundStyle(.secondary) }.width(min: 80, ideal: 80, max: wide ? 240 : 170)  // the tight limits leave spare width to the title
+            TableColumn("年份", value: \.year) { Text($0.year).foregroundStyle(.secondary) }.width(min: 44, ideal: 44, max: wide ? 80 : 52)
+            TableColumn("出处", value: \.outletLabel, comparator: .localizedStandard) { item in
                 HStack(spacing: 4) {  // the names start under the column's title
-                    if let p = item.published {
-                        Text(p.short).lineLimit(1).frame(width: 48, alignment: .leading)  // so the years line up too
-                        Text(p.year).monospacedDigit().fixedSize()
-                        Image(systemName: "checkmark.seal.fill").imageScale(.small).foregroundStyle(.green).accessibilityLabel("已录用")
-                    } else { Text(item.outlet).lineLimit(1) }
+                    if !item.outlet.name.isEmpty {
+                        Text(item.outlet.name).lineLimit(1).frame(width: 48, alignment: .leading)  // so the years line up too
+                        Text(item.outlet.year).monospacedDigit().fixedSize()
+                    }
+                    if item.published != nil { Image(systemName: "checkmark.seal.fill").imageScale(.small).foregroundStyle(.green).accessibilityLabel("已录用") }
                 }.font(.subheadline).foregroundStyle(.secondary).help(item.published?.venue ?? item.venue)
-            }.width(min: 104, ideal: 106, max: wide ? 140 : 110)
-            TableColumn("添加日期", value: \.added) { Text($0.added, format: Date.ISO8601FormatStyle(timeZone: .current).year().month().day()).monospacedDigit().lineLimit(1).foregroundStyle(.secondary) }.width(min: 88, ideal: 90, max: wide ? 130 : 92)
+            }.width(min: 104, ideal: 104, max: wide ? 140 : 110)
+            TableColumn("添加日期", value: \.added) { Text($0.added, format: Date.ISO8601FormatStyle(timeZone: .current).year().month().day()).monospacedDigit().lineLimit(1).foregroundStyle(.secondary) }.width(min: 88, ideal: 88, max: wide ? 130 : 92)
         } rows: { ForEach(rows) { TableRow($0).draggable($0.id) } }
         .environment(\.defaultMinListRowHeight, 36)  // the stripes below the last entry follow this
         .contextMenu(forSelectionType: String.self) { ids in
@@ -341,8 +363,9 @@ struct ItemTable: View, Equatable {
                     Button("信息和笔记") { m.selection = ids; showInfo = true }
                     Divider()
                 }
+                CollectionMenu(ids: ids)
                 if ids.contains(where: { m.library.items[$0]?.canBeCompleted == true }) { Button("识别 PDF 信息") { m.selection = ids; m.identify(m.selected) } }
-                Button("核对录用") { m.selection = ids; m.checkPublished(m.selected) }
+                Button("查是否已录用") { m.selection = ids; m.checkPublished(m.selected) }
                 Button("复制 BibTeX") { m.selection = ids; m.copyBibTeX(m.selected) }
                 Button("导出 BibTeX…") { m.selection = ids; m.exportBibTeX(m.selected) }
                 Button("删除…", role: .destructive) { m.selection = ids; m.confirmDelete = true }
@@ -394,7 +417,10 @@ struct InfoPage: View {
                     }.labelStyle(.iconOnly)
                 }.controlSize(.regular).padding(.top, 6)
             }
-            if let found = item.published { PublishedCard(item: item, found: found) }
+            if let found = item.published {
+                Label(found.label, systemImage: "checkmark.seal.fill").font(.headline).foregroundStyle(.green)
+                    .contextMenu { Button("不是这篇") { m.edit(item.id) { $0.dismissPublication() } } }
+            }
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
                     Heading("BibTeX")
@@ -412,7 +438,8 @@ struct InfoPage: View {
                     .padding(12).background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 10))
             }
             Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 16, verticalSpacing: 10) {
-                row("分类") { EditField(label: "分类", prompt: "用分号分隔，子分类写成 A/B", value: item.collections.joined(separator: "; ")) { text in m.edit(item.id) { $0.collections = split(text, ";") } } }
+                row("分类") { HStack(alignment: .firstTextBaseline) { EditField(label: "分类", prompt: "用分号分隔，子分类写成 A/B", value: item.collections.joined(separator: "; ")) { text in m.edit(item.id) { $0.collections = split(text, ";") } }
+                    CollectionMenu(ids: [item.id]).labelStyle(.iconOnly).menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("放进分类") } }
                 row("标签") { EditField(label: "标签", prompt: "用逗号分隔", value: item.tags.joined(separator: ", ")) { text in m.edit(item.id) { $0.tags = split(text, ",") } } }
             }
         }
@@ -444,26 +471,6 @@ struct InfoPage: View {
 
     private func split(_ text: String, _ separator: Character) -> [String] {
         text.split(separator: separator).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-    }
-}
-
-/// Only shown for a paper that was found to be published.
-struct PublishedCard: View {
-    @EnvironmentObject var m: AppModel
-    let item: Item, found: Publication
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Label(found.label, systemImage: "checkmark.seal.fill").font(.headline).foregroundStyle(.green)
-            Text(found.venue).font(.callout)
-            HStack(spacing: 4) {
-                Text("依据：\(found.source)")
-                if let url = URL(string: found.url), url.scheme == "https" { Link("查看", destination: url) }
-                Button("不是这篇") { m.edit(item.id) { $0.dismissPublication() } }.buttonStyle(.plain).foregroundStyle(Color.accentColor).help("取消录用标记，BibTeX 改回预印本；以后批量核对时不再标上")
-            }.font(.caption).foregroundStyle(.secondary)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(12).background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 10))
     }
 }
 
@@ -505,7 +512,7 @@ struct HitDetail: View {
                         Picker("导入到分类", selection: Binding { counts[m.importInto] == nil ? "" : m.importInto } set: { m.importInto = $0 }) {
                             Text("不分类").tag("")
                             Divider()
-                            ForEach(counts.keys.sorted { $0.localizedStandardCompare($1) == .orderedAscending }, id: \.self) { Text($0).tag($0) }
+                            ForEach(m.collections, id: \.self) { Text($0).tag($0) }
                         }.labelsHidden().fixedSize().help("导入到这个分类")
                     }
                     WebLink(item: hit.item)

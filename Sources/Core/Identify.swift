@@ -11,6 +11,8 @@ public struct Clues: Sendable {
     var titles: [String] = []
     /// The first two pages, for that comparison.
     var text = ""
+    /// The year the PDF was made, for a paper that no website knows.
+    public var made = ""
     var arxivIDs: [String] { stamp.map { [$0] } ?? arxiv }
 
     func mentions(_ title: String) -> Bool { !letters(title).isEmpty && text.contains(letters(title)) }
@@ -34,6 +36,7 @@ public func clues(in pdf: URL, name: String) -> Clues {
     guard let doc = PDFDocument(url: pdf) else { return Clues() }
     let first = doc.page(at: 0)?.string ?? "", about = (doc.documentAttributes ?? [:]).values.map { "\($0)" }.joined(separator: "\n")
     var c = Clues(text: letters(first + " " + (doc.page(at: 1)?.string ?? "")))
+    if let date = doc.documentAttributes?[PDFDocumentAttribute.creationDateAttribute] as? Date { c.made = String(Calendar(identifier: .gregorian).component(.year, from: date)) }
     c.stamp = all(#"arXiv:\s?(\d{4}\.\d{4,5}|[a-z-]+(?:\.[A-Z]{2})?/\d{7})(?:v\d+)?\s*\["#, in: first).first
     c.arxiv = all(#"^(\d\d(?:0[1-9]|1[0-2])\.\d{4,5})(?!\d)"#, in: name)
     for doi in all(#"(10\.\d{4,9}/[^\s,;"<>]+)"#, in: about + "\n" + first) {
@@ -60,6 +63,9 @@ extension Item {
     public var isUnidentified: Bool { creators.isEmpty && !files.isEmpty }
     /// Also when only title and authors are known, as in some imported entries.
     public var canBeCompleted: Bool { !files.isEmpty && (creators.isEmpty || date.isEmpty) }
+
+    /// A paper with a PDF and no year from anywhere.
+    public var isUndated: Bool { year.isEmpty && !creators.isEmpty && !files.isEmpty }
 
     /// Fills what is empty, and the title while it is still the name of the file.
     public mutating func complete(from found: Item) {
@@ -108,7 +114,7 @@ extension Search {
     private func paper(titled title: String, _ isIt: (Item) -> Bool) async throws -> Item? {
         let words = readable(title).components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }.joined(separator: " ")
         var c = URLComponents(string: "https://api.crossref.org/works")!
-        c.queryItems = [URLQueryItem(name: "query.bibliographic", value: words), URLQueryItem(name: "rows", value: "5")]
+        c.queryItems = [URLQueryItem(name: "query.bibliographic", value: words), URLQueryItem(name: "rows", value: "20")]  // supplements of similar papers may come first
         let printed = try await crossref(c.url!, isIt)
         if let printed, printed.type != "preprint" { return printed }
         return try parseArxiv(try await patient(request(arxivURL("ti:\"\(words)\"", start: 0)), every: 3)).hits.map(\.item).first(where: isIt) ?? printed
