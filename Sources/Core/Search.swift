@@ -80,7 +80,7 @@ public actor Search {
 
     func request(_ url: URL) -> URLRequest {
         var r = URLRequest(url: url, timeoutInterval: 60)
-        r.setValue("Sheaf/0.3", forHTTPHeaderField: "User-Agent")
+        r.setValue("Sheaf/0.3.1", forHTTPHeaderField: "User-Agent")
         return r
     }
 

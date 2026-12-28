@@ -204,15 +204,33 @@ final class AppModel: ObservableObject {
         try library.attach(temp, name: "\(item.arxiv.replacingOccurrences(of: "/", with: "-")).pdf", to: item.id)
     }
 
-    /// Attaches to `id`, or makes one new entry per PDF and looks up what it is.
-    func addPDFs(_ urls: [URL], to id: String? = nil) {
-        var new: [String] = []
+    /// What was dropped on a collection: files, or entries from the list. An entry that is part of the selection brings the rest along.
+    func drop(_ dropped: [Dropped], into collection: String) {
+        var urls: [URL] = [], ids: Set<String> = []
+        for d in dropped {
+            switch d {
+            case .file(let url): urls.append(url)
+            case .entry(let id): ids.formUnion(selection.contains(id) ? selection : [id])
+            }
+        }
+        if !urls.isEmpty { addPDFs(urls, into: collection) }
+        ids.formIntersection(library.items.keys)  // any text can be dropped
+        let new = ids.filter { library.items[$0]?.collections.contains(collection) == false }
+        for id in new { edit(id) { $0.collections.append(collection) } }
+        if !ids.isEmpty { flash(new.isEmpty ? "已经在这个分类里了" : "\(new.count) 篇已加入“\(collection.components(separatedBy: "/").last!)”") }
+    }
+
+    /// Attaches to `id`, or makes one new entry per PDF and looks up what it is. New ones go into `collection`, or else the one being shown.
+    func addPDFs(_ urls: [URL], to id: String? = nil, into collection: String? = nil) {
+        var new: [String] = [], shown: String?
+        if case .collection(let path) = place { shown = path }
         for url in urls {
             attempt {
                 if let id { return try library.attach(url, name: url.lastPathComponent, to: id) }
                 guard Layout.isPDF(url) else { throw Failure("“\(url.lastPathComponent)”不是 PDF 文件") }
                 var item = Item()
                 item.title = url.deletingPathExtension().lastPathComponent
+                item.collections = [collection ?? shown].compactMap { $0 }
                 try library.save(item)
                 try library.attach(url, name: url.lastPathComponent, to: item.id)
                 new.append(item.id)

@@ -157,11 +157,33 @@ struct Sidebar: View {
             Label("在线检索", systemImage: "globe").padding(.vertical, 3).tag(Place.search)
             Section("分类") {
                 ForEach(counts.keys.sorted { $0.localizedStandardCompare($1) == .orderedAscending }, id: \.self) { path in
-                    let parts = path.components(separatedBy: "/")
-                    Label(parts.last!, systemImage: "folder").badge(counts[path] ?? 0).padding(.vertical, 3).padding(.leading, CGFloat(parts.count - 1) * 14).tag(Place.collection(path))
+                    CollectionRow(path: path).badge(counts[path] ?? 0).tag(Place.collection(path))
                 }
             }
         }
+    }
+}
+
+struct CollectionRow: View {
+    @EnvironmentObject var m: AppModel
+    @StateObject private var target = Hover()
+    let path: String
+
+    var body: some View {
+        let parts = path.components(separatedBy: "/")
+        Label(parts.last!, systemImage: "folder").padding(.vertical, 3).padding(.leading, CGFloat(parts.count - 1) * 14)
+            .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+            .background { RoundedRectangle(cornerRadius: 5).fill(Color.accentColor.opacity(target.on ? 0.3 : 0)).padding(.horizontal, -4) }
+            .dropDestination(for: Dropped.self) { dropped, _ in guard m.active == nil else { return false }; m.drop(dropped, into: path); return true } isTargeted: { target.on = $0 }
+    }
+}
+
+/// What a collection accepts.
+enum Dropped: Transferable {
+    case file(URL), entry(String)
+    static var transferRepresentation: some TransferRepresentation {
+        ProxyRepresentation { (url: URL) in Dropped.file(url) }
+        ProxyRepresentation { (id: String) in Dropped.entry(id) }
     }
 }
 
@@ -279,7 +301,7 @@ struct ItemTable: View, Equatable {
     }
 
     var body: some View {
-        Table(rows, selection: Binding { m.selection } set: { m.selection = $0 }, sortOrder: Binding { m.sort } set: { m.sort = $0 }) {
+        Table(of: Item.self, selection: Binding { m.selection } set: { m.selection = $0 }, sortOrder: Binding { m.sort } set: { m.sort = $0 }) {
             TableColumn("标题", value: \.shownTitle, comparator: .localizedStandard) { item in
                 HStack(spacing: 6) {
                     Image(systemName: "doc.text.fill").imageScale(.small).foregroundStyle(.secondary).opacity(item.files.isEmpty ? 0 : 1).accessibilityLabel("有 PDF").accessibilityHidden(item.files.isEmpty)
@@ -298,7 +320,7 @@ struct ItemTable: View, Equatable {
                 }.font(.subheadline).foregroundStyle(.secondary).help(item.published?.venue ?? item.venue)
             }.width(min: 104, ideal: 106, max: wide ? 140 : 110)
             TableColumn("添加日期", value: \.added) { Text($0.added, format: Date.ISO8601FormatStyle(timeZone: .current).year().month().day()).monospacedDigit().lineLimit(1).foregroundStyle(.secondary) }.width(min: 88, ideal: 90, max: wide ? 130 : 92)
-        }
+        } rows: { ForEach(rows) { TableRow($0).draggable($0.id) } }
         .environment(\.defaultMinListRowHeight, 36)  // the stripes below the last entry follow this
         .contextMenu(forSelectionType: String.self) { ids in
             if !ids.isEmpty {
