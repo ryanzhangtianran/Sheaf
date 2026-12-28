@@ -117,7 +117,7 @@ struct LibraryPage: View {
                         Button("导出 BibTeX", systemImage: "square.and.arrow.up") { m.exportBibTeX(m.batch) }.help("导出\(what)，已录用的用正式发表版")
                         Button("信息和笔记", systemImage: "sidebar.right") { showInfo.toggle() }
                             .labelStyle(.iconOnly).buttonStyle(.borderless).imageScale(.large).help(showInfo ? "隐藏信息和笔记" : "显示信息和笔记")
-                    }.padding(.horizontal, 16).padding(.top, 4).padding(.bottom, 12)  // in line with the rows, which start 10 in
+                    }.padding(.horizontal, 16).padding(.vertical, 12)  // in line with the rows, which start 10 in
                 }
                 HStack(spacing: 0) {
                     if m.place == .search {
@@ -142,8 +142,20 @@ struct LibraryPage: View {
                     }
                 }
             }
-            .background(Color(nsColor: .textBackgroundColor))
+            .floating()
         }
+    }
+}
+
+extension View {
+    /// A rounded sheet that floats on the colour of the sidebar.
+    func floating() -> some View {
+        let shape = RoundedRectangle(cornerRadius: 14)
+        return clipShape(shape)
+            .background { shape.fill(Color(nsColor: .textBackgroundColor)).shadow(color: .black.opacity(0.14), radius: 8, y: 2) }
+            .overlay { shape.strokeBorder(.separator.opacity(0.6)).allowsHitTesting(false) }  // the shadow alone does not show in dark mode
+            .padding(.horizontal, 10).padding(.bottom, 10)
+            .background(SidebarShade().ignoresSafeArea())
     }
 }
 
@@ -329,7 +341,7 @@ struct ItemTable: View, Equatable {
                     Button("信息和笔记") { m.selection = ids; showInfo = true }
                     Divider()
                 }
-                if ids.contains(where: { m.library.items[$0]?.isUnidentified == true }) { Button("识别 PDF 信息") { m.selection = ids; m.identify(m.selected) } }
+                if ids.contains(where: { m.library.items[$0]?.canBeCompleted == true }) { Button("识别 PDF 信息") { m.selection = ids; m.identify(m.selected) } }
                 Button("核对录用") { m.selection = ids; m.checkPublished(m.selected) }
                 Button("复制 BibTeX") { m.selection = ids; m.copyBibTeX(m.selected) }
                 Button("导出 BibTeX…") { m.selection = ids; m.exportBibTeX(m.selected) }
@@ -341,7 +353,7 @@ struct ItemTable: View, Equatable {
             if isEmpty {
                 ContentUnavailableView {
                     Label("文献库是空的", systemImage: "books.vertical")
-                } description: { Text("拖入 PDF，或在设置里从 Zotero 导入") } actions: {
+                } description: { Text("拖入 PDF，或在设置里导入") } actions: {
                     SettingsLink { Text("打开设置…") }
                     Button("在线检索") { m.place = .search }
                 }
@@ -382,7 +394,7 @@ struct InfoPage: View {
                     }.labelStyle(.iconOnly)
                 }.controlSize(.regular).padding(.top, 6)
             }
-            PublishedCard(item: item)
+            if let found = item.published { PublishedCard(item: item, found: found) }
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
                     Heading("BibTeX")
@@ -396,7 +408,7 @@ struct InfoPage: View {
             }
             VStack(alignment: .leading, spacing: 8) {
                 Heading("笔记")
-                EditField(label: "笔记", prompt: "写点什么…", long: true, value: item.notes) { text in m.edit(item.id) { $0.notes = text } }
+                EditField(label: "笔记", prompt: "添加笔记", long: true, value: item.notes) { text in m.edit(item.id) { $0.notes = text } }
                     .padding(12).background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 10))
             }
             Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 16, verticalSpacing: 10) {
@@ -435,31 +447,22 @@ struct InfoPage: View {
     }
 }
 
+/// Only shown for a paper that was found to be published.
 struct PublishedCard: View {
     @EnvironmentObject var m: AppModel
-    let item: Item
+    let item: Item, found: Publication
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            VStack(alignment: .leading, spacing: 4) {
-                if let p = item.published {
-                    Label(p.label, systemImage: "checkmark.seal.fill").font(.headline).foregroundStyle(.green)
-                    Text(p.venue).font(.callout)
-                    HStack(spacing: 4) {
-                        Text("依据：\(p.source)")
-                        if let url = URL(string: p.url), url.scheme == "https" { Link("查看", destination: url) }
-                        Button("不是这篇") { m.edit(item.id) { $0.dismissPublication() } }.buttonStyle(.plain).foregroundStyle(Color.accentColor).help("取消录用标记，BibTeX 改回预印本；以后批量核对时不再标上")
-                    }.font(.caption).foregroundStyle(.secondary)
-                } else if let date = m.checked[item.id] {
-                    Text("没有查到录用记录").font(.headline)
-                    Text("\(date.formatted(.dateTime.month().day())) 核对过。刚录用的文章，各网站可能还没更新。").font(.caption).foregroundStyle(.secondary)
-                } else {
-                    Text("还没核对是否录用").font(.headline)
-                }
-            }
-            Spacer(minLength: 0)
-            Button(m.checked[item.id] == nil ? "核对" : "重新核对") { m.checkPublished([item]) }.controlSize(.small).disabled(m.status != nil)
+        VStack(alignment: .leading, spacing: 4) {
+            Label(found.label, systemImage: "checkmark.seal.fill").font(.headline).foregroundStyle(.green)
+            Text(found.venue).font(.callout)
+            HStack(spacing: 4) {
+                Text("依据：\(found.source)")
+                if let url = URL(string: found.url), url.scheme == "https" { Link("查看", destination: url) }
+                Button("不是这篇") { m.edit(item.id) { $0.dismissPublication() } }.buttonStyle(.plain).foregroundStyle(Color.accentColor).help("取消录用标记，BibTeX 改回预印本；以后批量核对时不再标上")
+            }.font(.caption).foregroundStyle(.secondary)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(12).background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 10))
     }
 }
@@ -471,18 +474,15 @@ struct SearchList: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            VStack(spacing: 12) {
-                BarField(prompt: "关键词、arXiv 编号或 DOI，按回车检索", text: $m.query).onSubmit { m.search() }
-                Picker("来源", selection: $m.source) { ForEach(Source.allCases, id: \.self) { Text($0.rawValue) } }.pickerStyle(.segmented).frame(maxWidth: .infinity, alignment: .leading).labelsHidden()
-            }.padding(.horizontal, 16).padding(.vertical, 12)
+            BarField(prompt: "关键词、arXiv 编号或 DOI，按回车检索", text: $m.query).onSubmit { m.search() }.padding(.horizontal, 16).padding(.vertical, 12)
             List(selection: $m.hitID) {
                 ForEach(m.hits) { hit in
                     PaperRow(item: hit.item) { if m.library.existing(hit.item) != nil { Image(systemName: "checkmark.circle.fill").foregroundStyle(.green).help("已在库中").accessibilityLabel("已在库中") } }
                 }
-                if m.hits.count < m.total, !m.hits.isEmpty { Button("加载更多（\(m.hits.count)/\(m.total)）") { m.search(more: true) }.buttonStyle(.link).disabled(m.status != nil).frame(maxWidth: .infinity).padding(.vertical, 8) }
+                if m.moreHits, !m.hits.isEmpty { Button("加载更多") { m.search(more: true) }.buttonStyle(.link).disabled(m.status != nil).frame(maxWidth: .infinity).padding(.vertical, 8) }
             }
             .padding(.horizontal, 6)
-            .overlay { if m.hits.isEmpty, m.status == nil { ContentUnavailableView("检索 arXiv 和 IEEE", systemImage: "globe", description: Text("找到后可以直接导入文献库")) } }
+            .overlay { if m.hits.isEmpty, m.status == nil { ContentUnavailableView("检索 arXiv 和 IEEE", systemImage: "globe") } }
         }
     }
 }
@@ -503,11 +503,11 @@ struct HitDetail: View {
                     WebLink(item: hit.item)
                     TranslateButton(item: hit.item)
                 }.controlSize(.large).padding(.top, 6)
-                if hit.pdf == nil { Text("IEEE 的 PDF 需要你自己的订阅权限：在网页下载后，把文件拖到条目右侧的信息栏，或点那里的“添加 PDF…”。").font(.caption).foregroundStyle(.secondary) }
+                if hit.pdf == nil { Text("PDF 需要自己从网页下载，导入条目后拖到它的信息栏里。").font(.caption).foregroundStyle(.secondary) }
             }
             VStack(alignment: .leading, spacing: 8) {
                 Heading("摘要")
-                Text(hit.item.abstract.isEmpty ? "这条记录没有提供摘要。" : readable(hit.item.abstract)).lineSpacing(4).foregroundStyle(hit.item.abstract.isEmpty ? .secondary : .primary)
+                Text(hit.item.abstract.isEmpty ? "没有摘要" : readable(hit.item.abstract)).lineSpacing(4).foregroundStyle(hit.item.abstract.isEmpty ? .secondary : .primary)
             }
         }.textSelection(.enabled)
     }
@@ -568,7 +568,7 @@ struct SettingsView: View {
                     }
                 }
             } header: { Text("翻译") } footer: {
-                note(translateWith == "chat" ? "支持 OpenAI 格式的接口，用你自己的账户计费。选中的文字会发给这个服务，API Key 保存在系统钥匙串。" : "不需要账户。选中的文字会发给所选的服务，它不可用时换成另外两家；单词还会查有道词典。看保密的稿件时，可以先关掉自动翻译。")
+                note(translateWith == "chat" ? "接口需要兼容 OpenAI 格式。选中的文字会发给这个服务。" : "选中的文字会发给所选的服务，它不可用时换成另外两家；单词还会发给有道词典。")
             }
             Section {
                 LabeledContent("位置") {
@@ -579,7 +579,7 @@ struct SettingsView: View {
                 }
                 LabeledContent("内容", value: "\(m.library.items.count) 篇文献，\(m.library.items.values.reduce(0) { $0 + $1.files.count }) 个 PDF\(size.text)")
                 LabeledContent("从 Zotero 导入") { Button("导入…") { dismiss(); m.importFromZotero() }.disabled(m.status != nil) }
-            } header: { Text("文献库") } footer: { note("导入条目、分类、标签、笔记、PDF 和批注。只读取 Zotero 的数据，不会改动它；已经导入过的条目不会覆盖。") }
+            } header: { Text("文献库") } footer: { note("导入不会改动 Zotero 的数据，也不会覆盖已经导入过的条目。") }
             Section {
                 TextField("WebDAV 地址", text: $server, prompt: Text(verbatim: "https://dav.example.com/dav/"))
                 TextField("用户名", text: $user)
@@ -594,7 +594,7 @@ struct SettingsView: View {
                         }
                     }.disabled(server.isEmpty || m.status != nil)
                 }
-            } header: { Text("同步") } footer: { note("可以和 Zotero 用同一个服务器。Zotero 会自动在地址后加 /zotero，这里需要自己写全。Sheaf 只使用这个地址下的 paperlite 文件夹。密码保存在系统钥匙串。") }
+            } header: { Text("同步") } footer: { note("Sheaf 只使用这个地址下的 paperlite 文件夹。密码保存在系统钥匙串。") }
         }
         .formStyle(.grouped)
         .task(id: m.library.items.count) {

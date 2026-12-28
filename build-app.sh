@@ -12,6 +12,7 @@ cp "$(swift build -c release --show-bin-path)/Sheaf" $app/Contents/MacOS/
 # swift build records the oldest supported system as the SDK, and macOS then draws the window in its old style.
 vtool -set-build-version macos 14.4 "$(xcrun --show-sdk-version)" -replace -output $app/Contents/MacOS/new $app/Contents/MacOS/Sheaf 2>/dev/null
 mv $app/Contents/MacOS/new $app/Contents/MacOS/Sheaf
+strip -S $app/Contents/MacOS/Sheaf 2>/dev/null  # the debug information names the folders on this Mac
 cat > $app/Contents/Info.plist <<'P'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -22,7 +23,7 @@ cat > $app/Contents/Info.plist <<'P'
 <key>CFBundleExecutable</key><string>Sheaf</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.3.1</string>
+<key>CFBundleShortVersionString</key><string>0.3.2</string>
 <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
 <key>LSMinimumSystemVersion</key><string>14.4</string>
 <key>NSHighResolutionCapable</key><true/>

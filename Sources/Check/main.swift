@@ -60,6 +60,12 @@ func makePDF(_ text: String) throws -> URL {
     (dropped.title, record.title) = ("Mine", "Other")
     dropped.complete(from: record)
     expect(dropped.title == "Mine", "also a title")
+    (dropped.date, dropped.venue, dropped.type) = ("", "", "journalArticle")
+    let half = dropped.canBeCompleted
+    dropped.complete(from: record)
+    expect(half && !dropped.canBeCompleted && dropped.date == "2024" && dropped.type == "preprint", "an entry with only title and authors is completed too")
+    (dropped.venue, dropped.arxiv) = ("", "2407.01812")
+    expect(dropped.outlet == "arXiv", "a preprint without a venue is from arXiv")
     let atom = #"<feed><entry><id>http://arxiv.org/abs/2606.02800v1</id><title>T</title><author><name>NVIDIA</name></author><author><name>:</name></author><author><name>Jane Doe</name></author></entry></feed>"#
     expect(try parseArxiv(Data(atom.utf8)).hits.first?.item.creators.map(\.full) == ["NVIDIA", "Jane Doe"], "a colon is not an author")
     expect(arxivID("arXiv:cond-mat/0207270") == "cond-mat/0207270", "old arXiv id")
@@ -122,6 +128,17 @@ func makePDF(_ text: String) throws -> URL {
         && says("International Conference on Machine Learning 2026") == "ICML 2026" && says("ICRA 2025 accepted paper. Main Paper 7 pages") == "ICRA 2025", "acceptance is read from authors' notes")
     expect(["Submitted to CoRL 2024", "NeurIPS 2026 Workshop: Post-Training", "Extended version of our CVPR 2024 paper", "ICRA 10 pages", "24 pages, 14 figures", "MIRACL 2025", "Not accepted at ICLR 2025", "Withdrawn from ICLR 2025", "Findings of ACL 2025"].allSatisfy { says($0) == nil }, "other notes are not taken for acceptance")
     expect(publication(dblp: "conf/iclr/WangZZCZLCPSH26")?.label == "ICLR 2026" && publication(dblp: "conf/corl/LongCWZ024")?.label == "CoRL 2024" && publication(dblp: "conf/uai/HeckermanGC95")?.label == "UAI 1995" && publication(dblp: "journals/corr/abs-2502-01143") == nil, "DBLP keys give venue and year, preprints do not count")
+    func printed(_ title: String, by last: String, in venue: String) -> String? {
+        var mine = Item(), hit = Item()
+        (mine.title, mine.creators) = ("A {B}: c", [Creator(first: "Ana", last: "García"), Creator(first: "Bo", last: "Li")])
+        (hit.type, hit.title, hit.creators, hit.venue, hit.date) = ("conferencePaper", title, [Creator(first: "", last: last)], venue, "2026")
+        return Publication(hit, of: mine)?.label
+    }
+    expect(printed("A\u{a0}B: C", by: "Garcia", in: "Computer Vision – ECCV 2026") == "ECCV 2026" && printed("A B: C", by: "Smith", in: "Computer Vision – ECCV 2026") == nil && printed("A B: C, extended", by: "Li", in: "Computer Vision – ECCV 2026") == nil
+        && printed("A B: C", by: "Li", in: "Computer Vision – ECCV 2026 Workshops") != "ECCV 2026", "a publisher's record counts with the same title and an author in common")
+    func titled(_ title: String) -> Hit { var i = Item(); i.title = title; return Hit(item: i) }
+    expect(merged(arxiv: ["A", "B", "C"].map(titled), ieee: ["X", "b."].map(titled)).map(\.item.title) == ["A", "X", "B", "C"], "results of both sites take turns, a paper on both is shown once")
+    expect(sources(for: "2407.01812") == [.arxiv] && sources(for: "ti:diffusion AND au:chi") == [.arxiv] && sources(for: "10.1109/LRA.2023.3330663") == [.ieee] && sources(for: "robot policy: a survey").count == 2, "a number is only looked up where it belongs")
     func forum(_ venue: String, _ id: String, title: String = "A {B}: c") throws -> String? {
         try parseOpenReview(JSONSerialization.data(withJSONObject: ["notes": [["id": "x", "content": ["title": ["value": title], "venue": ["value": venue], "venueid": ["value": id]]]]]), title: "A B: C")?.label
     }
@@ -388,6 +405,8 @@ func live() async throws {
     expect(d.hits.first?.item.title.contains("Diffusion Co-Policy") == true && d.hits.first?.item.abstract.isEmpty == false, "IEEE lookup by DOI")
     let a = try await Search.shared.run(.arxiv, "diffusion policy")
     expect(a.hits.count == Search.pageSize && a.total > 100 && a.hits.allSatisfy { !$0.item.title.isEmpty && !$0.item.creators.isEmpty && $0.pdf != nil }, "arXiv keyword search (\(a.total))")
+    let t = Date(), both = try await Search.shared.everywhere("diffusion policy", page: 0)
+    expect(both.failed.isEmpty && both.more && both.hits.prefix(6).filter { $0.pdf != nil }.count == 3, "both sites in one search (\(both.hits.count) results, \(Int(-t.timeIntervalSinceNow)) s)")
     let one = try await Search.shared.run(.arxiv, "2407.01812")
     expect(one.hits.first?.item.title == "Equivariant Diffusion Policy", "arXiv lookup by id")
     for service in [FreeTranslation.volcano, .bing] {
@@ -410,12 +429,14 @@ func live() async throws {
 @MainActor func published() async throws {
     func paper(_ arxiv: String, _ title: String) -> Item { var i = Item(); (i.type, i.arxiv, i.title) = ("preprint", arxiv, title); return i }
     let papers = [paper("2503.11651", "VGGT: Visual Geometry Grounded Transformer"), paper("2410.24164", "π0: A Vision-Language-Action Flow Model for General Robot Control"),
-                  paper("2406.09246", "OpenVLA: An Open-Source Vision-Language-Action Model"), paper("2511.13720", "Back to Basics: Let Denoising Generative Models Denoise")]
+                  paper("2406.09246", "OpenVLA: An Open-Source Vision-Language-Action Model"), paper("2511.13720", "Back to Basics: Let Denoising Generative Models Denoise"),
+                  paper("2511.19418", "Chain-of-Visual-Thought: Teaching VLMs to See and Think Better with Continuous Visual Tokens")]
     var found: [String: Publication?] = [:]
     do { try await Search.shared.publications(of: papers) { found.merge($0) { $1 } } } catch { print("  note \(error.localizedDescription)") }
     let labels = papers.map { found[$0.id].flatMap { $0 }?.label ?? "-" }
     expect(labels[0] == "CVPR 2025" && labels[1] == "RSS 2025" && labels[2] == "CoRL 2024", "online check finds formal publications (\(labels.joined(separator: ", ")))")
     let vggt = found[papers[0].id].flatMap { $0 }
+    expect(labels[4] == "ECCV 2026", "also when only the publisher's record has the title (\(labels[4]))")
     expect(vggt?.pages == "5294-5306" && vggt?.doi.isEmpty == false, "with DOI and pages from Crossref")
 }
 

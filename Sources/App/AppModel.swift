@@ -27,10 +27,10 @@ final class AppModel: ObservableObject {
     /// `rows`, kept until something it depends on changes: every redraw asks for it.
     private var sorted: [Item]?
 
-    @Published var source = Source.arxiv { didSet { hits = []; total = 0 } }
     @Published var query = ""
     @Published var hits: [Hit] = []
-    @Published var total = 0
+    @Published var moreHits = false
+    private var page = 0
     @Published var hitID: String?
 
     /// What is running now, shown next to the tabs. One job at a time.
@@ -39,8 +39,7 @@ final class AppModel: ObservableObject {
     @Published private(set) var stop: (() -> Void)?
     /// When each entry was last looked up online.
     @Published private(set) var checked = UserDefaults.standard.dictionary(forKey: "checked") as? [String: Date] ?? [:] { didSet { UserDefaults.standard.set(checked, forKey: "checked") } }
-    /// How far the check that runs by itself is.
-    @Published private(set) var checking: String?
+    private var checking = false
     @Published private(set) var lastSync = UserDefaults.standard.object(forKey: "lastSync") as? Date { didSet { UserDefaults.standard.set(lastSync, forKey: "lastSync") } }
     @Published var message: String?  // a problem, shown above the page until dismissed
     @Published var note: String?  // a result worth a glance, shown next to the tabs for a few seconds
@@ -172,15 +171,19 @@ final class AppModel: ObservableObject {
 
     func search(more: Bool = false) {
         guard !query.trimmingCharacters(in: .whitespaces).isEmpty else { return }
-        let (source, query, start) = (source, query, more ? hits.count : 0)
-        run("正在检索 \(source.rawValue)…") {
-            let found = try await Search.shared.run(source, query, start: start)
-            guard source == self.source else { return }
-            let known = Set(more ? self.hits.map(\.id) : [])
-            var seen = known
-            self.hits = (more ? self.hits : []) + found.hits.filter { seen.insert($0.id).inserted }
-            self.total = found.total
-            if found.hits.isEmpty { self.flash("没有找到结果") }
+        run("正在检索…", stoppable: true) { [query, page = more ? page + 1 : 0, old = more ? hits : []] in
+            @MainActor func show(_ new: [Hit], more: Bool) {
+                var seen = Set(old.map(\.id))
+                self.hits = old + new.filter { seen.insert($0.id).inserted }
+                (self.page, self.moreHits) = (page, more)
+            }
+            let found = try await Search.shared.everywhere(query, page: page) { new in
+                guard !new.isEmpty else { return }
+                show(new, more: true)
+                self.status = "正在检索 IEEE…"
+            }
+            show(found.hits, more: found.more)
+            if let site = found.failed.first { self.flash("\(site.rawValue) 没有回应") } else if found.hits.isEmpty { self.flash("没有找到结果") }
         }
     }
 
@@ -245,7 +248,7 @@ final class AppModel: ObservableObject {
 
     /// Fills in title, authors and so on from the arXiv number, DOI or title in the PDF.
     func identify(_ items: [Item]) {
-        let todo = items.filter(\.isUnidentified)
+        let todo = items.filter(\.canBeCompleted)
         guard !todo.isEmpty else { return }
         run("正在识别 PDF…", stoppable: true) { [library] in
             defer { self.checkByItself() }
@@ -313,7 +316,7 @@ final class AppModel: ObservableObject {
     /// Results are saved as they arrive, so stopping halfway loses nothing.
     func checkPublished(_ items: [Item]) {
         let todo = items.count == 1 ? items : items.filter { !$0.isPublished }
-        guard !todo.isEmpty else { return flash("这些文章都已经核对到正式发表的版本") }
+        guard !todo.isEmpty else { return flash("都已正式发表") }
         let known = items.filter { $0.published != nil }.count
         run("正在核对录用…", stoppable: true) {
             var done = 0
@@ -338,25 +341,21 @@ final class AppModel: ObservableObject {
     /// After an import or a sync. It takes minutes for a large library, so other jobs can run meanwhile, and what is
     /// not answered now is asked again the next time.
     private func checkByItself() {
-        guard checking == nil else { return }  // it picks up what has been added since
-        checking = ""
+        guard !checking else { return }  // it picks up what has been added since
+        checking = true
         Task {
             var tried = Set<String>(), new = 0
             while true {
                 let todo = library.items.values.filter { $0.isDue(lastChecked: checked[$0.id]) && !tried.contains($0.id) }
                 if todo.isEmpty { break }
                 tried.formUnion(todo.map(\.id))
-                var done = 0
-                checking = "正在核对录用 0/\(todo.count)"
                 try? await Search.shared.publications(of: todo) { results in
                     let before = results.keys.filter { self.library.items[$0]?.published != nil }.count
                     self.keep(results)
                     new += results.keys.filter { self.library.items[$0]?.published != nil }.count - before
-                    done += results.count
-                    self.checking = "正在核对录用 \(done)/\(todo.count)"
                 }
             }
-            checking = nil
+            checking = false
             if new > 0 { flash("新查到 \(new) 篇已录用") }
         }
     }
@@ -381,8 +380,7 @@ final class AppModel: ObservableObject {
         guard panel.runModal() == .OK, let url = panel.url else { return }
         attempt {
             try bibtex(items).write(to: url, atomically: true, encoding: .utf8)
-            let formal = items.filter { $0.published != nil }.count
-            flash("已导出 \(items.count) 篇" + (formal > 0 ? "，其中 \(formal) 篇用正式发表版" : ""))
+            flash("已导出 \(items.count) 篇")
         }
     }
 }

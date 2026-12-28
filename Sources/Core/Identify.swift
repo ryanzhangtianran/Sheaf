@@ -58,11 +58,14 @@ private func largestText(_ page: PDFPage) -> String? {
 extension Item {
     /// An entry made from a PDF, before anything else is known about it.
     public var isUnidentified: Bool { creators.isEmpty && !files.isEmpty }
+    /// Also when only title and authors are known, as in some imported entries.
+    public var canBeCompleted: Bool { !files.isEmpty && (creators.isEmpty || date.isEmpty) }
 
     /// Fills what is empty, and the title while it is still the name of the file.
     public mutating func complete(from found: Item) {
         if title.isEmpty || files.contains(where: { ($0.name as NSString).deletingPathExtension == title }) { title = found.title }
-        if creators.isEmpty { (creators, type) = (found.creators, found.type) }
+        if creators.isEmpty || venue.isEmpty { type = found.type }
+        if creators.isEmpty { creators = found.creators }
         if tags.isEmpty { tags = found.tags }
         for path in [\Item.date, \.venue, \.volume, \.issue, \.pages, \.doi, \.arxiv, \.url, \.abstract] where self[keyPath: path].isEmpty { self[keyPath: path] = found[keyPath: path] }
     }

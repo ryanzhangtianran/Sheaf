@@ -103,7 +103,7 @@ struct TabBar: View {
     var body: some View {
         HStack(spacing: 8) {
             if m.tabs.isEmpty { Spacer() } else { NoWindowDrag { TabStrip().environmentObject(m) } }
-            if let text = m.status ?? m.note ?? m.checking { Text(text).font(.callout).monospacedDigit().foregroundStyle(.secondary).lineLimit(1).fixedSize() }
+            if let text = m.status ?? m.note { Text(text).font(.callout).monospacedDigit().foregroundStyle(.secondary).lineLimit(1).fixedSize() }
             if let stop = m.stop { Button("停止", systemImage: "xmark.circle.fill", action: stop).labelStyle(.iconOnly).buttonStyle(.borderless).foregroundStyle(.secondary).help("停止，已查到的会保留") }
             if !m.tabs.isEmpty {
                 Menu {
@@ -133,7 +133,16 @@ extension View {
 
 /// The sidebar's own colour, so that it and the tab row read as one surface.
 struct SidebarShade: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSVisualEffectView { let v = NSVisualEffectView(); v.material = .sidebar; return v }
+    /// The split view draws its line above both columns, where it would cut through the space around the floating sheet.
+    final class Shade: NSVisualEffectView {
+        override func layout() {
+            super.layout()
+            var parent = superview
+            while let v = parent, !(v is NSSplitView) { parent = v.superview }
+            parent?.subviews.filter { $0.frame.width <= 1 }.forEach { $0.alphaValue = 0 }  // isHidden is reset when the sidebar is resized
+        }
+    }
+    func makeNSView(context: Context) -> NSVisualEffectView { let v = Shade(); v.material = .sidebar; return v }
     func updateNSView(_ v: NSVisualEffectView, context: Context) {}
 }
 

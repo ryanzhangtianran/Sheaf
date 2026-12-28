@@ -1,6 +1,6 @@
 import Foundation
 
-public enum Source: String, CaseIterable { case arxiv = "arXiv", ieee = "IEEE" }
+public enum Source: String { case arxiv = "arXiv", ieee = "IEEE" }
 
 public struct Hit: Identifiable {
     public var item: Item
@@ -24,6 +24,27 @@ public actor Search {
             await addAbstracts(&found.hits)
             return found
         }
+    }
+
+    /// Both sites at once, or the only one that knows what was typed. A site that fails is named, and only when none answers is it an error.
+    /// arXiv takes a second and Crossref often ten, so `early` gets what arXiv has while the other is still searching.
+    public func everywhere(_ query: String, page: Int, early: @escaping @MainActor @Sendable ([Hit]) -> Void = { _ in }) async throws -> (hits: [Hit], more: Bool, failed: [Source]) {
+        let wanted = sources(for: query)
+        @Sendable func ask(_ s: Source) async -> Result<(hits: [Hit], total: Int), Error>? {
+            guard wanted.contains(s) else { return nil }
+            do {
+                let found = try await run(s, query, start: page * Search.pageSize)
+                if s == .arxiv, wanted.count > 1 { await early(found.hits) }
+                return .success(found)
+            } catch { return .failure(error) }
+        }
+        async let a = ask(.arxiv), i = ask(.ieee)
+        let answers = await [(Source.arxiv, a), (.ieee, i)]
+        try Task.checkCancellation()
+        let failed = answers.filter { if case .failure = $0.1 { true } else { false } }.map(\.0)
+        if failed.count == wanted.count, case .failure(let error)? = answers.first(where: { $0.0 == failed[0] })?.1 { throw error }
+        let found = answers.map { try? $0.1?.get() }
+        return (merged(arxiv: found[0]?.hits ?? [], ieee: found[1]?.hits ?? []), found.contains { $0.map { $0.total > (page + 1) * Search.pageSize } ?? false }, failed)
     }
 
     /// The results are useful without abstracts too, so a problem here is not reported.
@@ -80,7 +101,7 @@ public actor Search {
 
     func request(_ url: URL) -> URLRequest {
         var r = URLRequest(url: url, timeoutInterval: 60)
-        r.setValue("Sheaf/0.3.1", forHTTPHeaderField: "User-Agent")
+        r.setValue("Sheaf/0.3.2", forHTTPHeaderField: "User-Agent")
         return r
     }
 
@@ -95,6 +116,21 @@ extension Item {
     public var arxivPDF: URL? { arxiv.isEmpty ? nil : arxivID("arxiv:" + arxiv).flatMap { URL(string: "https://arxiv.org/pdf/\($0)") } }
 }
 
+/// Numbers and arXiv's field syntax only mean something to one of the sites.
+func sources(for query: String) -> [Source] {
+    if (arxivID(query) ?? arxivID("arxiv:" + query)) != nil { return [.arxiv] }
+    if query.range(of: doiPattern, options: .regularExpression) != nil { return [.ieee] }
+    return query.range(of: arxivFields, options: .regularExpression) != nil ? [.arxiv] : [.ieee, .arxiv]
+}
+private let doiPattern = #"10\.\d{4,9}/[^\s,]+"#, arxivFields = #"\b(ti|au|abs|cat|all|jr|co):"#
+
+/// Takes turns, as each site has its best match first. A paper that is on both is shown once, from arXiv, which has the PDF.
+/// shortcut: only within one page of results, compare with the earlier pages when doubles turn up there.
+func merged(arxiv: [Hit], ieee: [Hit]) -> [Hit] {
+    let ieee = ieee.filter { i in !arxiv.contains { sameTitle($0.item.title, i.item.title) } }
+    return (0..<max(arxiv.count, ieee.count)).flatMap { n in [arxiv, ieee].compactMap { n < $0.count ? $0[n] : nil } }
+}
+
 public func arxivURL(_ query: String, start: Int) -> URL {
     var c = URLComponents(string: "https://export.arxiv.org/api/query")!
     let page = [URLQueryItem(name: "start", value: "\(start)"), URLQueryItem(name: "max_results", value: "\(Search.pageSize)")]
@@ -102,7 +138,7 @@ public func arxivURL(_ query: String, start: Int) -> URL {
         c.queryItems = [URLQueryItem(name: "id_list", value: id)] + page
     } else {
         // arXiv field syntax such as "ti:diffusion AND au:chi" goes through unchanged.
-        let raw = query.range(of: #"\b(ti|au|abs|cat|all|jr|co):"#, options: .regularExpression) != nil
+        let raw = query.range(of: arxivFields, options: .regularExpression) != nil
         let words = query.components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }
         c.queryItems = [URLQueryItem(name: "search_query", value: raw ? query : words.map { "all:\($0)" }.joined(separator: " AND ")),
                         URLQueryItem(name: "sortBy", value: "relevance")] + page
@@ -138,7 +174,7 @@ public func parseArxiv(_ data: Data) throws -> (hits: [Hit], total: Int) {
 public func ieeeURL(_ query: String, start: Int) -> URL {
     var c = URLComponents(string: "https://api.crossref.org/works")!
     var filter = "member:263,type:journal-article,type:proceedings-article"
-    let doi = query.range(of: #"10\.\d{4,9}/[^\s,]+"#, options: .regularExpression).map { String(query[$0]) }
+    let doi = query.range(of: doiPattern, options: .regularExpression).map { String(query[$0]) }
     if let doi { filter = "doi:\(doi)" }
     c.queryItems = [URLQueryItem(name: "filter", value: filter), URLQueryItem(name: "rows", value: "\(Search.pageSize)"), URLQueryItem(name: "offset", value: "\(start)")]
     if doi == nil { c.queryItems!.append(URLQueryItem(name: "query.bibliographic", value: query)) }

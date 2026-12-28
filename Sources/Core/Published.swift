@@ -36,7 +36,7 @@ extension Item {
     }
     public mutating func dismissPublication() { (published, dismissed) = (nil, published) }
     /// Where to look for this paper in print: "ICLR 2026", or the journal or "arXiv" as entered.
-    public var outlet: String { published?.label ?? abbreviation(venue) }
+    public var outlet: String { published?.label ?? (venue.isEmpty && !arxiv.isEmpty ? "arXiv" : abbreviation(venue)) }
     public var isPublished: Bool { published.map { !$0.doi.isEmpty } ?? false }
     /// Whether to look again by itself: never for a paper that is settled, or that is still only the name of a file.
     public func isDue(lastChecked: Date?) -> Bool { !isPublished && !isUnidentified && (lastChecked ?? .distantPast).timeIntervalSinceNow < -7 * 86400 }
@@ -79,6 +79,7 @@ func abbreviation(_ venue: String) -> String {
 
 private func recognise(_ venue: String) -> String {
     if venue.hasPrefix("Findings") { return "Findings" }  // of ACL, EMNLP: not the conference itself
+    if venue.localizedCaseInsensitiveContains("workshop") { return venue }  // neither is "Computer Vision – ECCV 2024 Workshops"
     if let j = journals.first(where: { $0.value.caseInsensitiveCompare(venue) == .orderedSame }) { return j.key }
     return conferences.first {
         venue.range(of: #"(?<![A-Za-z])\#($0.abbr)(?![A-Za-z])"#, options: .regularExpression) != nil
@@ -171,6 +172,12 @@ extension Publication {
         guard record.type != "preprint", !record.venue.isEmpty, !record.year.isEmpty else { return nil }
         self.init(venue: record.venue, year: record.year, type: record.type, volume: record.volume, issue: record.issue, pages: record.pages, doi: record.doi, url: record.url, source: "Crossref")
     }
+    /// A record found by searching for the title. Other papers can have the same one.
+    init?(_ record: Item, of item: Item) {
+        func names(_ i: Item) -> Set<String> { Set(i.creators.map { $0.last.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil) }) }
+        guard sameTitle(record.title, item.title), item.creators.isEmpty || !names(record).isDisjoint(with: names(item)) else { return nil }
+        self.init(record)
+    }
 }
 
 extension Search {
@@ -227,10 +234,10 @@ extension Search {
             var c = URLComponents(string: "https://api2.openreview.net/notes/search")!
             c.queryItems = ["term": item.title, "type": "terms", "content": "title", "source": "forum", "limit": "10"].map { URLQueryItem(name: $0, value: $1) }
             var p = try await attempt("OpenReview") { try parseOpenReview(try await patient(request(c.url!), every: 3), title: item.title) }
-            if p == .some(nil), arxiv(item) == nil, doi[item.id] == nil {  // nothing but a title to go by
+            if p == .some(nil) {  // a publisher's record often comes long before anyone links it to the preprint
                 var c = URLComponents(string: "https://api.crossref.org/works")!
                 c.queryItems = [URLQueryItem(name: "query.bibliographic", value: item.title), URLQueryItem(name: "rows", value: "5")]
-                p = try await attempt("Crossref") { try parseCrossref(try await patient(request(c.url!), every: 1)).hits.first { sameTitle($0.item.title, item.title) }.flatMap { Publication($0.item) } }
+                p = try await attempt("Crossref") { try parseCrossref(try await patient(request(c.url!), every: 1)).hits.lazy.compactMap { Publication($0.item, of: item) }.first }
             }
             if let p { await settled([item.id: p]) }
         }
