@@ -7,6 +7,7 @@ import SwiftUI
 final class PDFSession: ObservableObject {
     private(set) var view = makeView()
     private var restoring = false
+    private let links = LinkStyle()
     let library: Library
     @Published private(set) var file: PDFFile?
     @Published var query = ""
@@ -81,6 +82,7 @@ final class PDFSession: ObservableObject {
     private func load(_ new: PDFFile?) {
         matches = []; matchedQuery = ""
         let doc = new.flatMap { PDFDocument(url: library.url($0)) }
+        doc?.delegate = links
         if let doc { readPictures(of: doc) }
         view.document = doc
         if doc == nil { view = Self.makeView() }  // an empty view still holds the last pages it drew
@@ -168,6 +170,27 @@ final class PDFSession: ObservableObject {
         finding = false
         view.go(to: matches[matchIndex])
     }
+}
+
+/// Gives links a look of their own, on screen only: a line instead of the coloured box of some papers, and a light tint
+/// while pressed, where the system covers the words.
+final class LinkStyle: NSObject, PDFDocumentDelegate {
+    final class Link: PDFAnnotation {
+        override func draw(with box: PDFDisplayBox, in context: CGContext) {
+            context.saveGState()
+            defer { context.restoreGState() }
+            if let page { context.concatenate(page.transform(for: box)) }
+            if isHighlighted {
+                context.setFillColor(NSColor.systemBlue.withAlphaComponent(0.22).cgColor)
+                context.addPath(CGPath(roundedRect: bounds.insetBy(dx: -1, dy: -0.5), cornerWidth: 2.5, cornerHeight: 2.5, transform: nil))
+                context.fillPath()
+            } else if (border?.lineWidth ?? 1) > 0 {
+                context.setFillColor(NSColor.systemBlue.withAlphaComponent(0.55).cgColor)
+                context.fill(CGRect(x: bounds.minX, y: bounds.minY, width: bounds.width, height: 0.6))
+            }
+        }
+    }
+    func `class`(forAnnotationType type: String) -> AnyClass { type.hasSuffix("Link") ? Link.self : PDFAnnotation.self }
 }
 
 /// A page position only holds once the view has its size.

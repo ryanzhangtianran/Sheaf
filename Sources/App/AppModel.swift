@@ -32,6 +32,8 @@ final class AppModel: ObservableObject {
     @Published var moreHits = false
     private var page = 0
     @Published var hitID: String?
+    /// The collection for papers found online, "" for none.
+    @Published var importInto = ""
 
     /// What is running now, shown next to the tabs. One job at a time.
     @Published var status: String?
@@ -189,10 +191,12 @@ final class AppModel: ObservableObject {
 
     func add(_ hit: Hit) {
         guard library.existing(hit.item) == nil else { return }
-        run("正在导入…") {
+        var item = hit.item
+        if collectionCounts[importInto] != nil { item.collections = [importInto] }
+        run(hit.pdf == nil ? "正在导入…" : "正在下载 PDF…") { [item] in
             defer { self.checkByItself() }
-            try self.library.save(hit.item)
-            try await self.fetchPDF(hit.item)
+            try self.library.save(item)
+            try await self.fetchPDF(item)
         }
     }
 

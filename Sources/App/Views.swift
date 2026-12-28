@@ -474,7 +474,7 @@ struct SearchList: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            BarField(prompt: "关键词、arXiv 编号或 DOI，按回车检索", text: $m.query).onSubmit { m.search() }.padding(.horizontal, 16).padding(.vertical, 12)
+            BarField(prompt: "关键词、arXiv 编号或 DOI", text: $m.query).onSubmit { m.search() }.padding(.horizontal, 16).padding(.vertical, 12)
             List(selection: $m.hitID) {
                 ForEach(m.hits) { hit in
                     PaperRow(item: hit.item) { if m.library.existing(hit.item) != nil { Image(systemName: "checkmark.circle.fill").foregroundStyle(.green).help("已在库中").accessibilityLabel("已在库中") } }
@@ -499,9 +499,16 @@ struct HitDetail: View {
                 Text([hit.item.venue, hit.item.date, hit.item.doi, hit.item.arxiv].filter { !$0.isEmpty }.joined(separator: " · ")).font(.callout).foregroundStyle(.secondary)
                 HStack(spacing: 8) {
                     if m.library.existing(hit.item) != nil { Label("已在库中", systemImage: "checkmark.circle.fill").foregroundStyle(.green) }
-                    else { Button(hit.pdf == nil ? "导入条目" : "导入条目和 PDF", systemImage: "square.and.arrow.down") { m.add(hit) }.buttonStyle(.borderedProminent).disabled(m.status != nil) }
+                    else {
+                        let counts = m.collectionCounts
+                        Button(hit.pdf == nil ? "导入条目" : "导入条目和 PDF", systemImage: "square.and.arrow.down") { m.add(hit) }.buttonStyle(.borderedProminent).disabled(m.status != nil)
+                        Picker("导入到分类", selection: Binding { counts[m.importInto] == nil ? "" : m.importInto } set: { m.importInto = $0 }) {
+                            Text("不分类").tag("")
+                            Divider()
+                            ForEach(counts.keys.sorted { $0.localizedStandardCompare($1) == .orderedAscending }, id: \.self) { Text($0).tag($0) }
+                        }.labelsHidden().fixedSize().help("导入到这个分类")
+                    }
                     WebLink(item: hit.item)
-                    TranslateButton(item: hit.item)
                 }.controlSize(.large).padding(.top, 6)
                 if hit.pdf == nil { Text("PDF 需要自己从网页下载，导入条目后拖到它的信息栏里。").font(.caption).foregroundStyle(.secondary) }
             }

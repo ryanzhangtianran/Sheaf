@@ -5,7 +5,7 @@ Mac 原生的轻量文献管理器：SwiftUI + PDFKit，没有浏览器内核，
 ## 功能
 
 - 在设置里从 Zotero 导入条目、分类、标签、笔记、PDF 和批注。只读取 Zotero 的数据，不会改动它。再次导入时只加新文献、补上缺少的 PDF，在这里删过的不会回来
-- 一次同时检索 arXiv 和 IEEE 并导入（arXiv 含 PDF；IEEE 的元数据来自 Crossref，摘要来自 OpenAlex，都不需要 API key）
+- 一次同时检索 arXiv 和 IEEE 并导入，可以选好放进哪个分类（arXiv 含 PDF；IEEE 的元数据来自 Crossref，摘要来自 OpenAlex，都不需要 API key）
 - PDF 和列表里的文献都可以拖到左侧的分类上，直接加入该分类；正在看某个分类时拖入的 PDF 也归入它
 - 拖入 PDF 时，从首页、文件属性或文件名里找 arXiv 编号或 DOI，没有编号就用标题去查，联网补全标题、作者、年份等；只填空着的项。只向 arXiv、Crossref 和 OpenAlex 发送编号或标题，不上传 PDF。没识别成功的，以及缺作者或年份的文献，可以右键选“识别 PDF 信息”补全
 - PDF 阅读、查找、高亮，高亮直接写进 PDF
