@@ -113,22 +113,26 @@ struct LibraryPage: View {
                 Banner()
                 if m.place != .search {
                     HStack(spacing: 12) {
-                        BarField(prompt: m.inPDFs ? "搜索文献信息和 PDF 全文" : "搜索标题、作者、摘要、标签、笔记", text: $m.filter).frame(maxWidth: 420)
+                        BarField(prompt: m.inPDFs ? "搜索文献信息和 PDF 全文" : "搜索标题、作者、摘要", text: $m.filter).frame(maxWidth: 420)
                         Toggle("PDF 全文", isOn: $m.inPDFs).fixedSize().help("同时搜索 PDF 里的文字")
                         Spacer(minLength: 0)
                         let what = m.selection.count > 1 ? "所选的 \(m.selection.count) 篇" : "列表里的全部文献"
                         Button("导出 BibTeX", systemImage: "square.and.arrow.up") { m.exportBibTeX(m.batch) }.help("导出\(what)，已录用的用正式发表版")
-                        Button("信息和笔记", systemImage: "sidebar.right") { showInfo.toggle() }
-                            .labelStyle(.iconOnly).buttonStyle(.borderless).imageScale(.large).help(showInfo ? "隐藏信息和笔记" : "显示信息和笔记")
+                        Button("信息", systemImage: "sidebar.right") { showInfo.toggle() }
+                            .labelStyle(.iconOnly).buttonStyle(.borderless).imageScale(.large).help(showInfo ? "隐藏信息" : "显示信息")
                     }.padding(.horizontal, 16).padding(.vertical, 12)  // in line with the rows, which start 10 in
                 }
                 HStack(spacing: 0) {
                     if m.place == .search {
-                        SearchList().frame(width: 380)
-                        Divider()
-                        Group {
-                            if let hit = m.hit { HitDetail(hit: hit) } else { ContentUnavailableView(m.hits.isEmpty ? "检索 arXiv 和 IEEE" : "选择一条检索结果", systemImage: m.hits.isEmpty ? "globe" : "text.magnifyingglass") }
-                        }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                        SearchList().frame(maxWidth: m.hit == nil ? .infinity : 380)
+                        if let hit = m.hit {
+                            Divider()
+                            VStack(spacing: 0) {
+                                HitTools(hit: hit).padding(.horizontal, 16).frame(height: 54)  // in line with the search field
+                                Divider()
+                                Group { if hit.pdf == nil { HitDetail(hit: hit) } else { HitPDF(hit: hit) } }.id(hit.id).frame(maxWidth: .infinity, maxHeight: .infinity)
+                            }
+                        }
                     } else {
                         ItemList(showInfo: $showInfo).padding(.horizontal, 6)
                         if showInfo {
@@ -191,7 +195,7 @@ struct CollectionRow: View {
         let parts = path.components(separatedBy: "/")
         Label(parts.last!, systemImage: "folder").padding(.vertical, 3).padding(.leading, CGFloat(parts.count - 1) * 14)
             .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-            .background { RoundedRectangle(cornerRadius: 5).fill(Color.accentColor.opacity(target.on ? 0.3 : 0)).padding(.horizontal, -4) }
+            .background { RoundedRectangle(cornerRadius: 8).fill(Color.accentColor.opacity(target.on ? 0.3 : 0)).padding(.horizontal, -4) }
             .dropDestination(for: Dropped.self) { dropped, _ in guard m.active == nil else { return false }; m.drop(dropped, into: path); return true } isTargeted: { target.on = $0 }
     }
 }
@@ -237,8 +241,13 @@ struct BarField: View {
             if !text.isEmpty { Button("清空", systemImage: "xmark.circle.fill") { text = "" }.labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(.secondary) }
         }
         .padding(.horizontal, slim ? 8 : 10).padding(.vertical, slim ? 5 : 7)
-        .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
+        .well()
     }
+}
+
+extension View {
+    /// The grey that text fields and quotations lie on. Rounded by 8 like the rows of the lists; what floats is rounded by 14.
+    func well() -> some View { background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8)) }
 }
 
 struct PaperRow<Mark: View>: View {
@@ -247,14 +256,14 @@ struct PaperRow<Mark: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            typeset(item.shownTitle).fontWeight(.medium).lineLimit(2)
+            typeset(item.shownTitle).lineLimit(2)
             HStack(spacing: 6) {
                 Text(byline).lineLimit(1)
                 Spacer(minLength: 0)
                 mark
             }.font(.callout).foregroundStyle(.secondary)
         }
-        .padding(.vertical, 9).help(item.shownTitle)
+        .padding(.vertical, 8).padding(.horizontal, 4).help(item.shownTitle)
     }
 
     private var byline: String {
@@ -273,17 +282,18 @@ struct ReadingPage<Content: View>: View {
     @ViewBuilder let content: Content
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: compact ? 20 : 28) { content }
-                .frame(maxWidth: 680, alignment: .leading).padding(.horizontal, compact ? 22 : 36).padding(.vertical, compact ? 22 : 32).frame(maxWidth: .infinity)
+            VStack(alignment: .leading, spacing: 20) { content }
+                .frame(maxWidth: 680, alignment: .leading).padding(.horizontal, compact ? 20 : 32).padding(.vertical, compact ? 16 : 24).frame(maxWidth: .infinity)
         }
         .background(Color(nsColor: .textBackgroundColor))
     }
 }
 
+/// The small label above a part of a page.
 struct Heading: View {
     let text: String
     init(_ text: String) { self.text = text }
-    var body: some View { Text(text).font(.headline) }
+    var body: some View { Text(text).font(.subheadline.weight(.medium)).foregroundStyle(.secondary) }
 }
 
 /// Entries can come from a server, so only ordinary web links are opened.
@@ -300,17 +310,6 @@ struct WebLink: View {
     }
 }
 
-struct TranslateButton: View {
-    let item: Item
-    @StateObject private var translator = Translator()
-    var body: some View {
-        let text = readable([item.title, item.abstract].filter { !$0.isEmpty }.joined(separator: "\n\n"))
-        Button("翻译", systemImage: "translate") { translator.start(text, at: .zero) }.disabled(text.isEmpty)
-            .help("翻译标题和摘要")
-            .popover(isPresented: Binding { translator.anchor != nil } set: { if !$0 { translator.close() } }, arrowEdge: .bottom) { TranslationText(translator: translator).frame(width: 420) }
-    }
-}
-
 // MARK: library
 
 struct ItemList: View {
@@ -320,8 +319,40 @@ struct ItemList: View {
     var body: some View {
         GeometryReader { space in
             ItemTable(m: m, rows: m.rows, selection: m.selection, sort: m.sort, isEmpty: m.library.items.isEmpty,
-                      hidden: m.active != nil, wide: space.size.width > 1310, height: space.size.height, showInfo: $showInfo).equatable()
+                      hidden: m.active != nil, height: space.size.height, showInfo: $showInfo).equatable().background(ColumnWidths())
         }.padding(.bottom, 5)  // as above the first row
+    }
+}
+
+/// Shares out the width of the list behind which it lies. SwiftUI itself gives every column the same part of what is left over.
+struct ColumnWidths: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView { Sharer() }
+    func updateNSView(_ view: NSView, context: Context) {}
+
+    final class Sharer: NSView {
+        private weak var table: NSTableView?
+
+        override func setFrameSize(_ size: NSSize) { super.setFrameSize(size); share() }
+        override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); DispatchQueue.main.async { [weak self] in self?.share() } }  // the table is not there before
+
+        private func share() {
+            func find(_ v: NSView) -> NSTableView? { (v as? NSTableView).flatMap { $0.tableColumns.count == 5 ? $0 : nil } ?? v.subviews.lazy.compactMap(find).first }
+            if table == nil { table = sequence(first: self as NSView, next: \.superview).lazy.compactMap(find).first }
+            guard let table else { return }
+            table.columnAutoresizingStyle = .noColumnAutoresizing
+            let columns = table.tableColumns, gap = table.intercellSpacing.width
+            var shown = Set(columns.indices)
+            func room() -> CGFloat { bounds.width - CGFloat(shown.count) * gap - 15 }  // the rows start and end a little inside
+            for i in [4, 2, 3, 1] where shown.reduce(0, { $0 + columns[$1].minWidth }) > room() { shown.remove(i) }  // rather than cut off at the edge
+            for (i, column) in columns.enumerated() where column.isHidden == shown.contains(i) { column.isHidden.toggle() }
+            let room = room()
+            var left = room
+            for (column, part) in zip(columns.dropFirst(), [0.16, 0.055, 0.125, 0.11]) where !column.isHidden {
+                column.width = max(column.minWidth, (room * part).rounded())
+                left -= column.width
+            }
+            columns[0].width = left
+        }
     }
 }
 
@@ -330,12 +361,11 @@ struct ItemList: View {
 struct ItemTable: View, Equatable {
     let m: AppModel  // not observed
     let rows: [Item], selection: Set<String>, sort: [KeyPathComparator<Item>], isEmpty: Bool, hidden: Bool
-    let wide: Bool  // then titles have room enough, and the other columns share the rest
     let height: CGFloat
     @Binding var showInfo: Bool
 
     static func == (a: Self, b: Self) -> Bool {
-        a.hidden && b.hidden || a.wide == b.wide && a.height == b.height && a.isEmpty == b.isEmpty && a.selection == b.selection && a.sort == b.sort && a.rows == b.rows
+        a.hidden && b.hidden || a.height == b.height && a.isEmpty == b.isEmpty && a.selection == b.selection && a.sort == b.sort && a.rows == b.rows
     }
 
     var body: some View {
@@ -343,15 +373,14 @@ struct ItemTable: View, Equatable {
         let room = height - 33, count = max(1, (room / 40).rounded(.down)), rowHeight = max(40, (room / count * 2).rounded(.down) / 2)
         let taller = Set(rows.prefix(max(0, Int((room - count * rowHeight) * 2))).map(\.id))  // the system rounds up to half points: what is left goes to the first ones
         Table(of: Item.self, selection: Binding { m.selection } set: { m.selection = $0 }, sortOrder: Binding { m.sort } set: { m.sort = $0 }) {
-            // At launch the columns get their ideal widths and are only ever stretched, so with the info column open more would not fit.
             TableColumn("标题", value: \.shownTitle, comparator: .localizedStandard) { item in
                 HStack(spacing: 6) {
                     Image(systemName: "doc.text.fill").imageScale(.small).foregroundStyle(.secondary).opacity(item.files.isEmpty ? 0 : 1).accessibilityLabel("有 PDF").accessibilityHidden(item.files.isEmpty)
                     typeset(item.shownTitle).lineLimit(1)
                 }.frame(minHeight: rowHeight - 8 + (taller.contains(item.id) ? 0.5 : 0)).help(item.shownTitle)  // sets the height of the row
-            }.width(min: 200, ideal: 200, max: wide ? 860 : nil)
-            TableColumn("作者", value: \.authors, comparator: .localizedStandard) { Text($0.byline).lineLimit(1).foregroundStyle(.secondary) }.width(min: 80, ideal: 80, max: wide ? 240 : 170)  // the tight limits leave spare width to the title
-            TableColumn("年份", value: \.year) { Text($0.year).foregroundStyle(.secondary) }.width(min: 44, ideal: 44, max: wide ? 80 : 52)
+            }.width(min: 180, ideal: 200)
+            TableColumn("作者", value: \.authors, comparator: .localizedStandard) { Text($0.byline).lineLimit(1).font(.callout).foregroundStyle(.secondary) }.width(min: 80, ideal: 80)
+            TableColumn("年份", value: \.year) { Text($0.year).monospacedDigit().font(.callout).foregroundStyle(.secondary) }.width(min: 44, ideal: 44)
             TableColumn("出处", value: \.outletLabel, comparator: .localizedStandard) { item in
                 HStack(spacing: 4) {  // the names start under the column's title
                     if !item.outlet.name.isEmpty {
@@ -359,16 +388,16 @@ struct ItemTable: View, Equatable {
                         Text(item.outlet.year).monospacedDigit().fixedSize()
                     }
                     if item.published != nil { Image(systemName: "checkmark.seal.fill").imageScale(.small).foregroundStyle(.green).accessibilityLabel("已录用") }
-                }.font(.subheadline).foregroundStyle(.secondary).help(item.published?.venue ?? item.venue)
-            }.width(min: 104, ideal: 104, max: wide ? 140 : 110)
-            TableColumn("添加日期", value: \.added) { Text($0.added, format: Date.ISO8601FormatStyle(timeZone: .current).year().month().day()).monospacedDigit().lineLimit(1).foregroundStyle(.secondary) }.width(min: 88, ideal: 88, max: wide ? 130 : 92)
+                }.font(.callout).foregroundStyle(.secondary).help(item.published?.venue ?? item.venue)
+            }.width(min: 104, ideal: 104)
+            TableColumn("添加日期", value: \.added) { Text($0.added, format: Date.ISO8601FormatStyle(timeZone: .current).year().month().day()).monospacedDigit().lineLimit(1).font(.callout).foregroundStyle(.secondary) }.width(min: 88, ideal: 88)
         } rows: { ForEach(rows) { TableRow($0).draggable($0.id) } }
         .environment(\.defaultMinListRowHeight, rowHeight)  // the stripes below the last entry follow this
         .contextMenu(forSelectionType: String.self) { ids in
             if !ids.isEmpty {
                 if ids.count == 1, let item = m.library.items[ids.first!] {
                     if item.files.isEmpty { Button("添加 PDF…") { pickPDFs { m.addPDFs($0, to: item.id) } } } else { Button("阅读 PDF") { m.open(item) } }
-                    Button("信息和笔记") { m.selection = ids; showInfo = true }
+                    Button("信息") { m.selection = ids; showInfo = true }
                     Divider()
                 }
                 CollectionMenu(ids: ids)
@@ -394,7 +423,7 @@ struct ItemTable: View, Equatable {
     }
 }
 
-/// The column beside the list or an open PDF. Every text on it can be edited in place.
+/// The column beside the list or an open PDF. The title and collections are edited in place, the rest behind the pencil.
 struct InfoPage: View {
     @EnvironmentObject var m: AppModel
     @StateObject private var editing = Hover()
@@ -404,9 +433,6 @@ struct InfoPage: View {
         ReadingPage(compact: true) {
             VStack(alignment: .leading, spacing: 10) {
                 EditField(label: "标题", prompt: "标题", value: item.title, shown: readable(item.title)) { text in m.edit(item.id) { $0.title = text } }.font(.title3.weight(.semibold))
-                EditField(label: "作者", prompt: "作者，用分号分隔", value: item.creators.map(\.full).joined(separator: "; ")) { text in
-                    m.edit(item.id) { $0.creators = Creator.list(text, keeping: $0.creators) }
-                }.foregroundStyle(.secondary)
                 HStack(spacing: 14) {
                     if let found = item.published {
                         Label(found.label, systemImage: "checkmark.seal.fill").fontWeight(.medium).foregroundStyle(.green)
@@ -415,14 +441,13 @@ struct InfoPage: View {
                     Spacer(minLength: 0)
                     Group {
                         WebLink(item: item)
-                        TranslateButton(item: item)
-                        Button("编辑信息", systemImage: "square.and.pencil") { editing.on = true }.help("修改会议、日期、DOI 等")
+                        Button("编辑信息", systemImage: "square.and.pencil") { editing.on = true }.help("修改作者、会议、日期、DOI 等")
                             .popover(isPresented: $editing.on, arrowEdge: .bottom) { details.presentationBackground(Color(nsColor: .windowBackgroundColor)) }
                     }.labelStyle(.iconOnly).buttonStyle(.borderless).imageScale(.large)
-                }.lineLimit(1).padding(.top, 4)
+                }.lineLimit(1)
                 if item.files.isEmpty {
                     HStack(spacing: 8) {
-                        if item.arxivPDF != nil { Button("下载 PDF", systemImage: "arrow.down.doc") { m.downloadPDF(item) }.disabled(m.status != nil).help("从 arXiv 下载") }
+                        if item.arxivPDF != nil { Button("下载 PDF", systemImage: "arrow.down.doc") { m.downloadPDF(item) }.disabled(m.downloading.contains(item.id)).help("从 arXiv 下载") }
                         Button("添加 PDF…", systemImage: "doc.badge.plus") { pickPDFs { m.addPDFs($0, to: item.id) } }.help("添加本机上的 PDF")
                     }
                 }
@@ -430,34 +455,43 @@ struct InfoPage: View {
                 else if m.active == nil { Button("阅读 PDF", systemImage: "book") { m.open(item) }.buttonStyle(.borderedProminent) }
             }
             Divider()
-            Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 16, verticalSpacing: 10) {
-                row("分类") { HStack(alignment: .firstTextBaseline) { EditField(label: "分类", prompt: "用分号分隔，子分类写成 A/B", value: item.collections.joined(separator: "; ")) { text in m.edit(item.id) { $0.collections = split(text, ";") } }
-                    CollectionMenu(ids: [item.id]).labelStyle(.iconOnly).menuStyle(.button).buttonStyle(.plain).foregroundStyle(.secondary).menuIndicator(.hidden).fixedSize().help("放进分类") } }
-                row("标签") { EditField(label: "标签", prompt: "用逗号分隔", value: item.tags.joined(separator: ", ")) { text in m.edit(item.id) { $0.tags = split(text, ",") } } }
+            section("作者") {} content: {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .topLeading), count: 2), alignment: .leading, spacing: 6) {
+                    ForEach(Array(item.creators.prefix(30).enumerated()), id: \.offset) { Text($1.full) }
+                    if item.creators.count > 30 { Text("等 \(item.creators.count) 人").foregroundStyle(.secondary) }
+                }.textSelection(.enabled)
             }
-            section("笔记") {} content: {
-                EditField(label: "笔记", prompt: "添加笔记", long: true, value: item.notes) { text in m.edit(item.id) { $0.notes = text } }
+            section("分类") {
+                CollectionMenu(ids: [item.id]).labelStyle(.iconOnly).menuStyle(.button).buttonStyle(.plain).foregroundStyle(.secondary).menuIndicator(.hidden).fixedSize().help("放进分类")
+            } content: {
+                EditField(label: "分类", prompt: "用分号分隔，子分类写成 A/B", value: item.collections.joined(separator: "; ")) { text in
+                    m.edit(item.id) { $0.collections = text.split(separator: ";").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty } }
+                }
             }
             section("BibTeX") {
                 if item.published != nil { Button("复制预印本版") { m.copyBibTeX([item], preprint: true) } }
                 Button("复制") { m.copyBibTeX([item]) }
             } content: {
                 Text(m.bibtex([item]).trimmingCharacters(in: .newlines)).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .lineSpacing(2)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(12).well()
             }
         }
     }
 
     private func section(_ title: String, @ViewBuilder buttons: () -> some View, @ViewBuilder content: () -> some View) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 14) { Heading(title); Spacer(); buttons().buttonStyle(.borderless) }
-            content().padding(10).background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
+            HStack(spacing: 12) { Heading(title); Spacer(); buttons().buttonStyle(.borderless).font(.subheadline) }
+            content()
         }
     }
 
     /// Only for putting right what an import got wrong or left out.
     private var details: some View {
         Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 8) {
+            row("作者") {
+                box(EditField(label: "作者", prompt: "用分号分隔", value: item.creators.map(\.full).joined(separator: "; ")) { text in m.edit(item.id) { $0.creators = Creator.list(text, keeping: $0.creators) } }).lineLimit(4, reservesSpace: true)
+            }
             row("期刊或会议") { boxed("期刊或会议", \.venue) }
             row("日期") { boxed("日期", \.date) }
             row("卷 / 期 / 页码") { HStack { boxed("卷", \.volume); boxed("期", \.issue); boxed("页码", \.pages) } }
@@ -472,15 +506,11 @@ struct InfoPage: View {
     }
 
     private func boxed(_ label: String, _ path: WritableKeyPath<Item, String>) -> some View {
-        field(label, path, prompt: "").padding(.horizontal, 8).padding(.vertical, 5).background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
+        box(EditField(label: label, value: item[keyPath: path]) { text in m.edit(item.id) { $0[keyPath: path] = text } })
     }
 
-    private func field(_ label: String, _ path: WritableKeyPath<Item, String>, prompt: String? = nil) -> some View {
-        EditField(label: label, prompt: prompt ?? label, value: item[keyPath: path]) { text in m.edit(item.id) { $0[keyPath: path] = text } }
-    }
-
-    private func split(_ text: String, _ separator: Character) -> [String] {
-        text.split(separator: separator).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    private func box(_ field: EditField) -> some View {
+        field.padding(.horizontal, 8).padding(.vertical, 5).well()
     }
 }
 
@@ -491,42 +521,96 @@ struct SearchList: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            BarField(prompt: "关键词、arXiv 编号或 DOI", text: $m.query).onSubmit { m.search() }.padding(.horizontal, 16).padding(.vertical, 12)
-            List(selection: $m.hitID) {
-                ForEach(m.hits) { hit in
-                    PaperRow(item: hit.item) { if m.library.existing(hit.item) != nil { Image(systemName: "checkmark.circle.fill").foregroundStyle(.green).help("已在库中").accessibilityLabel("已在库中") } }
+            BarField(prompt: "关键词、arXiv 编号或 DOI", text: $m.query).onSubmit { m.search() }.frame(maxWidth: 348).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.top, 12)
+            if m.hits.isEmpty { ContentUnavailableView("检索 arXiv 和 IEEE", systemImage: "globe").frame(maxHeight: .infinity) }
+            else {
+                ScrollViewReader { list in
+                    List(selection: $m.hitID) {
+                        ForEach(m.hits) { hit in
+                            PaperRow(item: hit.item) { if m.library.existing(hit.item) != nil { Image(systemName: "checkmark.circle.fill").foregroundStyle(.green).help("已在库中").accessibilityLabel("已在库中") } }
+                        }
+                        if m.moreHits { Button("加载更多") { m.search(more: true) }.buttonStyle(.link).disabled(m.finding != nil).frame(maxWidth: .infinity).padding(.vertical, 8) }
+                    }
+                    .scrollContentBackground(.hidden).padding(.horizontal, 6)
+                    .onChange(of: m.hit == nil) { if let id = m.hitID { Task { list.scrollTo(id) } } }  // titles wrap in the narrow list and push the row away
                 }
-                if m.moreHits, !m.hits.isEmpty { Button("加载更多") { m.search(more: true) }.buttonStyle(.link).disabled(m.status != nil).frame(maxWidth: .infinity).padding(.vertical, 8) }
             }
-            .padding(.horizontal, 6)
         }
     }
 }
 
-struct HitDetail: View {
+/// The paper itself, from arXiv or from the library.
+struct HitPDF: View {
+    final class Loading: ObservableObject {
+        @Published var file: URL?
+        @Published var progress: Progress?
+        @Published var problem: String?
+        @Published var attempt = 0
+    }
     @EnvironmentObject var m: AppModel
+    @StateObject private var loading = Loading()
+    let hit: Hit
+
+    var body: some View {
+        Group {
+            if let file = loading.file { PDFPreview(file: file) }
+            else if let problem = loading.problem {
+                ContentUnavailableView { Label("PDF 没有下载成功", systemImage: "doc.questionmark") } description: { Text(problem) } actions: { Button("重试") { loading.attempt += 1 } }
+            } else {
+                VStack(spacing: 8) {
+                    if let progress = loading.progress { ProgressView(progress).labelsHidden().frame(width: 160) } else { ProgressView().controlSize(.small) }
+                    Text("正在下载 PDF").font(.callout).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .task(id: loading.attempt) {
+            loading.problem = nil
+            if let mine = m.library.existing(hit.item)?.files.first.map(m.library.url), FileManager.default.fileExists(atPath: mine.path) { return loading.file = mine }
+            try? await Task.sleep(for: .milliseconds(300))  // while going through the list with the arrow keys
+            guard !Task.isCancelled else { return }
+            do {
+                loading.file = try await withTaskCancellationHandler {
+                    try await m.pdf(of: hit.item) { progress in Task { @MainActor in loading.progress = progress } }
+                } onCancel: { Task { @MainActor in m.stopLooking(at: hit.item) } }
+            } catch { if !Task.isCancelled { loading.problem = error.localizedDescription } }
+        }
+    }
+}
+
+struct HitTools: View {
+    @EnvironmentObject var m: AppModel
+    let hit: Hit
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if m.library.existing(hit.item) != nil { Label("已在库中", systemImage: "checkmark.circle.fill").foregroundStyle(.green) }
+            else {
+                let counts = m.collectionCounts
+                Button(hit.pdf == nil ? "导入条目" : "导入条目和 PDF", systemImage: "square.and.arrow.down") { m.add(hit) }.buttonStyle(.borderedProminent)
+                Picker("导入到分类", selection: Binding { counts[m.importInto] == nil ? "" : m.importInto } set: { m.importInto = $0 }) {
+                    Text("不分类").tag("")
+                    Divider()
+                    ForEach(m.collections, id: \.self) { Text($0).tag($0) }
+                }.labelsHidden().fixedSize().help("导入到这个分类")
+            }
+            WebLink(item: hit.item)
+            Spacer(minLength: 0)
+            Button("关闭", systemImage: "xmark") { m.hitID = nil }.labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(.secondary).help("关闭")
+        }
+    }
+}
+
+/// For a result without a PDF.
+struct HitDetail: View {
     let hit: Hit
 
     var body: some View {
         ReadingPage {
             VStack(alignment: .leading, spacing: 10) {
-                typeset(hit.item.shownTitle).font(.title.weight(.semibold))
-                Text(hit.item.creators.map(\.full).joined(separator: "; ")).foregroundStyle(.secondary)
+                typeset(hit.item.shownTitle).font(.title2.weight(.semibold))
+                Text(hit.item.creators.map(\.full).joined(separator: ", ")).foregroundStyle(.secondary)
                 Text([hit.item.venue, hit.item.date, hit.item.doi, hit.item.arxiv].filter { !$0.isEmpty }.joined(separator: " · ")).font(.callout).foregroundStyle(.secondary)
-                HStack(spacing: 8) {
-                    if m.library.existing(hit.item) != nil { Label("已在库中", systemImage: "checkmark.circle.fill").foregroundStyle(.green) }
-                    else {
-                        let counts = m.collectionCounts
-                        Button(hit.pdf == nil ? "导入条目" : "导入条目和 PDF", systemImage: "square.and.arrow.down") { m.add(hit) }.buttonStyle(.borderedProminent).disabled(m.status != nil)
-                        Picker("导入到分类", selection: Binding { counts[m.importInto] == nil ? "" : m.importInto } set: { m.importInto = $0 }) {
-                            Text("不分类").tag("")
-                            Divider()
-                            ForEach(m.collections, id: \.self) { Text($0).tag($0) }
-                        }.labelsHidden().fixedSize().help("导入到这个分类")
-                    }
-                    WebLink(item: hit.item)
-                }.controlSize(.large).padding(.top, 6)
-                if hit.pdf == nil { Text("PDF 需要自己从网页下载，导入条目后拖到它的信息栏里。").font(.caption).foregroundStyle(.secondary) }
+                Text("PDF 需要自己从网页下载，导入条目后拖到它的信息栏里。").font(.caption).foregroundStyle(.secondary)
             }
             VStack(alignment: .leading, spacing: 8) {
                 Heading("摘要")

@@ -46,7 +46,7 @@ final class PDFSession: ObservableObject {
         }
     }
 
-    private static func makeView() -> ReaderView {
+    static func makeView() -> ReaderView {
         let view = ReaderView()
         view.autoScales = true
         view.displaysPageBreaks = true
@@ -224,6 +224,20 @@ final class ReaderView: PDFView {
         waiting = nil
         DispatchQueue.main.async { body(); self.window?.makeFirstResponder(self) }  // so the arrow keys scroll the page
     }
+}
+
+/// A PDF that is only looked at: no highlights, no remembered page.
+struct PDFPreview: NSViewRepresentable {
+    let file: URL
+    func makeCoordinator() -> LinkStyle { LinkStyle() }
+    func makeNSView(context: Context) -> PDFView {
+        let view = PDFSession.makeView(), doc = PDFDocument(url: file)
+        if view.responds(to: Selector(("setDocumentAnalysisEnabled:"))) { view.setValue(false, forKey: "documentAnalysisEnabled") }  // see readPictures
+        doc?.delegate = context.coordinator
+        view.document = doc
+        return view
+    }
+    func updateNSView(_ view: PDFView, context: Context) {}
 }
 
 struct PDFPane: NSViewRepresentable {

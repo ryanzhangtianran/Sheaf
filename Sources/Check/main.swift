@@ -423,46 +423,42 @@ func makePDF(_ text: String) throws -> URL {
     final class Store: ObservableObject { @Published var notes = "old" }
     struct Page: View {
         @ObservedObject var store: Store
-        let long: Bool
-        var body: some View { EditField(label: "notes", long: long, value: store.notes, shown: readable(store.notes)) { store.notes = $0 }.frame(width: 300, height: 100) }
+        var body: some View { EditField(label: "notes", value: store.notes, shown: readable(store.notes)) { store.notes = $0 }.frame(width: 300, height: 100) }
     }
     func field(_ v: NSView) -> NSView? { v is NSTextView || (v as? NSTextField)?.isEditable == true ? v : v.subviews.lazy.compactMap(field).first }
     func settle() { RunLoop.main.run(until: Date().addingTimeInterval(0.3)) }
     NSApplication.shared.setActivationPolicy(.accessory)
-    for long in [true, false] {
-        let store = Store(), window = NSWindow(contentRect: CGRect(x: -3000, y: 0, width: 400, height: 300), styleMask: .titled, backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: Page(store: store, long: long))
-        window.orderBack(nil)
+    let store = Store(), window = NSWindow(contentRect: CGRect(x: -3000, y: 0, width: 400, height: 300), styleMask: .titled, backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.contentView = NSHostingView(rootView: Page(store: store))
+    window.orderBack(nil)
+    settle()
+    func type(_ s: String) {
+        guard let f = field(window.contentView!) else { return }
+        window.makeFirstResponder(f)
         settle()
-        func type(_ s: String) {
-            guard let f = field(window.contentView!) else { return }
-            window.makeFirstResponder(f)
-            settle()
-            guard let text = f as? NSTextView ?? window.fieldEditor(false, for: f) as? NSTextView else { return }
-            text.setSelectedRange(NSRange(location: (text.string as NSString).length, length: 0))
-            text.insertText(s, replacementRange: NSRange(location: NSNotFound, length: 0))
-            settle()
-        }
-        type("!")
-        let typed = store.notes
-        store.notes = "from the other Mac"  // a sync, while the cursor is still in the field
-        EditField.endEditing()
+        guard let text = f as? NSTextView ?? window.fieldEditor(false, for: f) as? NSTextView else { return }
+        text.setSelectedRange(NSRange(location: (text.string as NSString).length, length: 0))
+        text.insertText(s, replacementRange: NSRange(location: NSNotFound, length: 0))
         settle()
-        type("?")
-        expect(typed == "old!" && store.notes == "from the other Mac?", "typing after a sync adds to the new text (\(long ? "notes" : "one line")): \(store.notes)")
-        if !long {  // what is shown differs from what is stored
-            EditField.endEditing()
-            store.notes = "$\\pi$"
-            settle()
-            let content = window.contentView!, f = field(content)!, middle = f.convert(CGPoint(x: f.bounds.midX, y: f.bounds.midY), to: content.superview)
-            let hit = content.hitTest(middle)
-            expect(hit.map { $0 === f || $0.isDescendant(of: f) } == true, "a click on a title with LaTeX reaches its text")
-            type("+")
-            expect(store.notes == "$\\pi$+", "editing it changes the stored LaTeX: \(store.notes)")
-        }
-        window.close()
     }
+    type("!")
+    let typed = store.notes
+    store.notes = "from the other Mac"  // a sync, while the cursor is still in the field
+    EditField.endEditing()
+    settle()
+    type("?")
+    expect(typed == "old!" && store.notes == "from the other Mac?", "typing after a sync adds to the new text: \(store.notes)")
+    // what is shown differs from what is stored
+    EditField.endEditing()
+    store.notes = "$\\pi$"
+    settle()
+    let content = window.contentView!, f = field(content)!, middle = f.convert(CGPoint(x: f.bounds.midX, y: f.bounds.midY), to: content.superview)
+    let hit = content.hitTest(middle)
+    expect(hit.map { $0 === f || $0.isDescendant(of: f) } == true, "a click on a title with LaTeX reaches its text")
+    type("+")
+    expect(store.notes == "$\\pi$+", "editing it changes the stored LaTeX: \(store.notes)")
+    window.close()
 }
 
 /// Reads the user's own library, because Spotlight leaves temporary folders out.

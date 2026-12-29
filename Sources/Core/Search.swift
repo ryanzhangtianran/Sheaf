@@ -66,10 +66,10 @@ public actor Search {
         return try parseOpenAlex(data)
     }
 
-    /// Downloads to a temporary file that the caller deletes.
-    public func downloadPDF(_ url: URL) async throws -> URL {
-        try await wait(for: "export.arxiv.org", 3)
-        let (temp, response) = try await URLSession.shared.download(for: request(url))
+    /// Downloads to a temporary file that the caller moves or deletes.
+    public func downloadPDF(_ url: URL, started: @escaping @Sendable (Progress) -> Void = { _ in }) async throws -> URL {
+        try await wait(for: url.host!, 3)  // only the start: several can be on their way
+        let (temp, response) = try await URLSession.shared.download(for: request(url), delegate: Starting(started))
         try check(response)
         guard Layout.isPDF(temp) else { try? FileManager.default.removeItem(at: temp); throw Failure("服务器返回的不是 PDF") }
         return temp
@@ -77,9 +77,8 @@ public actor Search {
 
     /// Spaces out calls to one server. arXiv's terms allow one request every three seconds.
     private func wait(for host: String, _ seconds: Double) async throws {
-        let at = max(Date(), nextCall[host] ?? .distantPast)
-        nextCall[host] = at.addingTimeInterval(seconds)
-        try await Task.sleep(for: .seconds(max(0, at.timeIntervalSinceNow)))
+        while let left = nextCall[host]?.timeIntervalSinceNow, left > 0 { try await Task.sleep(for: .seconds(left)) }  // one that is cancelled here takes no turn
+        nextCall[host] = Date().addingTimeInterval(seconds)
     }
 
     /// Keeps to the pace, and waits when the server still says it is busy: searches and the check in the background can meet.
@@ -110,6 +109,12 @@ public actor Search {
         if code == 429 || code == 503 { throw Failure(Search.busy) }
         guard code == 200 else { throw Failure("服务器返回错误 \(code)") }
     }
+}
+
+private final class Starting: NSObject, URLSessionTaskDelegate, Sendable {
+    let started: @Sendable (Progress) -> Void
+    init(_ started: @escaping @Sendable (Progress) -> Void) { self.started = started }
+    func urlSession(_ session: URLSession, didCreateTask task: URLSessionTask) { started(task.progress) }
 }
 
 extension Item {

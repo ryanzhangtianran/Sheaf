@@ -27,7 +27,8 @@ final class AppModel: ObservableObject {
     /// `rows`, kept until something it depends on changes: every redraw asks for it.
     private var sorted: [Item]?
 
-    @Published var query = ""
+    /// Emptying the field ends the search, results included.
+    @Published var query = "" { didSet { if query.isEmpty { stopSearch(); (hits, moreHits, hitID) = ([], false, nil) } } }
     @Published var hits: [Hit] = []
     @Published var moreHits = false
     private var page = 0
@@ -37,6 +38,10 @@ final class AppModel: ObservableObject {
 
     /// What is running now, shown next to the tabs. One job at a time.
     @Published var status: String?
+    /// The online search and the downloads run beside that job.
+    @Published private(set) var finding: String?
+    @Published private(set) var downloading: Set<String> = []
+    private var online: Task<Void, Never>?, fetching: [URL: Task<URL, Error>] = [:]
     /// Set while the running job may be stopped halfway.
     @Published private(set) var stop: (() -> Void)?
     /// When each entry was last looked up online.
@@ -58,6 +63,7 @@ final class AppModel: ObservableObject {
             exit(1)
         }
         pdf = PDFSession(library)
+        try? FileManager.default.removeItem(at: Self.seenPDFs)
         library.hasUnsavedEdits = { [pdf] in pdf.hasUnsavedEdits($0) }
         library.didReplace = { [weak self, pdf] path in
             pdf.fileWasReplaced(path)
@@ -170,45 +176,88 @@ final class AppModel: ObservableObject {
 
     // MARK: jobs
 
+    /// Runs beside any other job. A new search replaces the one before.
     func search(more: Bool = false) {
         guard !query.trimmingCharacters(in: .whitespaces).isEmpty else { return }
-        run("正在检索…", stoppable: true) { [query, page = more ? page + 1 : 0, old = more ? hits : []] in
+        stopSearch()
+        message = nil
+        finding = "正在检索…"
+        online = Task { [query, page = more ? page + 1 : 0, old = more ? hits : []] in
             @MainActor func show(_ new: [Hit], more: Bool) {
                 var seen = Set(old.map(\.id))
                 self.hits = old + new.filter { seen.insert($0.id).inserted }
                 (self.page, self.moreHits) = (page, more)
             }
-            let found = try await Search.shared.everywhere(query, page: page) { new in
-                guard !new.isEmpty else { return }
-                show(new, more: true)
-                self.status = "正在检索 IEEE…"
+            do {
+                let found = try await Search.shared.everywhere(query, page: page) { new in
+                    guard !new.isEmpty, !Task.isCancelled else { return }
+                    show(new, more: true)
+                    self.finding = "正在检索 IEEE…"
+                }
+                guard !Task.isCancelled else { return }
+                show(found.hits, more: found.more)
+                if let site = found.failed.first { self.flash("\(site.rawValue) 没有回应") } else if found.hits.isEmpty { self.flash("没有找到结果") }
+            } catch {
+                guard !Task.isCancelled else { return }  // `finding` belongs to the next search by now
+                self.message = error.localizedDescription
             }
-            show(found.hits, more: found.more)
-            if let site = found.failed.first { self.flash("\(site.rawValue) 没有回应") } else if found.hits.isEmpty { self.flash("没有找到结果") }
+            self.finding = nil
         }
+    }
+
+    func stopSearch() {
+        online?.cancel()
+        finding = nil
     }
 
     func add(_ hit: Hit) {
         guard library.existing(hit.item) == nil else { return }
         var item = hit.item
         if collectionCounts[importInto] != nil { item.collections = [importInto] }
-        run(hit.pdf == nil ? "正在导入…" : "正在下载 PDF…") { [item] in
-            defer { self.checkByItself() }
-            try self.library.save(item)
-            try await self.fetchPDF(item)
+        attempt {
+            try library.save(item)
+            downloadPDF(item)
+            checkByItself()
         }
     }
 
-    /// For an entry whose PDF did not arrive when it was added.
-    func downloadPDF(_ item: Item) { run("正在下载 PDF…") { try await self.fetchPDF(item) } }
-
-    private func fetchPDF(_ item: Item) async throws {
-        guard let url = item.arxivPDF else { return }
-        let temp: URL
-        do { temp = try await Search.shared.downloadPDF(url) } catch { throw Failure("PDF 没有下载成功：\(error.localizedDescription)。条目已在库中，可以在它的信息栏里点“下载 PDF”重试。") }
-        defer { try? FileManager.default.removeItem(at: temp) }
-        try library.attach(temp, name: "\(item.arxiv.replacingOccurrences(of: "/", with: "-")).pdf", to: item.id)
+    /// Several can run at once, and beside any other job.
+    func downloadPDF(_ item: Item) {
+        guard downloading.insert(item.id).inserted else { return }
+        Task {
+            defer { downloading.remove(item.id) }
+            do {
+                let file = try await pdf(of: item)
+                guard library.items[item.id] != nil else { return }  // deleted in the meantime
+                try library.attach(file, name: "\(item.arxiv.replacingOccurrences(of: "/", with: "-")).pdf", to: item.id)
+            } catch { message = "“\(item.shownTitle)”的 PDF 没有下载成功：\(error.localizedDescription)。条目已在库中，可以在它的信息栏里点“下载 PDF”重试。" }
+        }
     }
+
+    /// The PDF from arXiv, in a folder that is emptied at launch: what has been looked at is not downloaded again for an import.
+    func pdf(of item: Item, started: @escaping @Sendable (Progress) -> Void = { _ in }) async throws -> URL {
+        guard let url = item.arxivPDF else { throw Failure("arXiv 上没有这篇的 PDF") }
+        let file = seen(item)
+        if FileManager.default.fileExists(atPath: file.path) { return file }
+        if let running = fetching[file] { return try await running.value }
+        let task = Task {
+            let temp = try await Search.shared.downloadPDF(url, started: started)
+            try FileManager.default.createDirectory(at: Self.seenPDFs, withIntermediateDirectories: true)
+            try FileManager.default.moveItem(at: temp, to: file)
+            return file
+        }
+        fetching[file] = task
+        defer { if fetching[file] == task { fetching[file] = nil } }
+        return try await task.value
+    }
+
+    /// Another result is being looked at. An import still needs the file.
+    func stopLooking(at item: Item) {
+        if !downloading.contains(item.id) { fetching.removeValue(forKey: seen(item))?.cancel() }
+    }
+
+    private static let seenPDFs = FileManager.default.temporaryDirectory.appending(path: "Sheaf PDFs")
+    private func seen(_ item: Item) -> URL { Self.seenPDFs.appending(path: item.arxiv.replacingOccurrences(of: "/", with: "-") + ".pdf") }
 
     /// What was dropped on a collection: files, or entries from the list. An entry that is part of the selection brings the rest along.
     func drop(_ dropped: [Dropped], into collection: String) {

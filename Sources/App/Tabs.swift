@@ -103,8 +103,9 @@ struct TabBar: View {
     var body: some View {
         HStack(spacing: 8) {
             if m.tabs.isEmpty { Spacer() } else { NoWindowDrag { TabStrip().environmentObject(m) } }
-            if let text = m.status ?? m.note { Text(text).font(.callout).monospacedDigit().foregroundStyle(.secondary).lineLimit(1).fixedSize() }
-            if let stop = m.stop { Button("停止", systemImage: "xmark.circle.fill", action: stop).labelStyle(.iconOnly).buttonStyle(.borderless).foregroundStyle(.secondary).help("停止，已查到的会保留") }
+            if let text = m.finding { running(text, stop: m.stopSearch) }
+            if !m.downloading.isEmpty { running("正在下载 \(m.downloading.count) 个 PDF") }
+            if let text = m.status ?? m.note { running(text, stop: m.stop) }
             if !m.tabs.isEmpty {
                 Menu {
                     Button("文献库") { m.select(nil) }
@@ -118,8 +119,13 @@ struct TabBar: View {
             }.buttonStyle(.plain).imageScale(.small).frame(width: TabBar.button, height: TabBar.button).glass(Circle()).disabled(m.status != nil).help("WebDAV 同步（⌘S）").accessibilityLabel("同步")
         }
         .frame(height: TabBar.height).frame(height: TabBar.row)
-        .padding(.leading, 94).padding(.trailing, 12)
+        .padding(.leading, 94).padding(.trailing, 10)  // in line with the sheet below
         .background(SidebarShade())  // or the sidebar's edge shows through the glass
+    }
+
+    @ViewBuilder private func running(_ text: String, stop: (() -> Void)? = nil) -> some View {
+        Text(text).font(.callout).monospacedDigit().foregroundStyle(.secondary).lineLimit(1).fixedSize()
+        if let stop { Button("停止", systemImage: "xmark.circle.fill", action: stop).labelStyle(.iconOnly).buttonStyle(.borderless).foregroundStyle(.secondary).help("停止，已查到的会保留") }
     }
 
     static let height: CGFloat = 36, button: CGFloat = 28
@@ -274,8 +280,8 @@ struct Banner: View {
                 Text(text).font(.callout).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
                 Button("关闭提示", systemImage: "xmark") { m.message = nil }.labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(.secondary)
             }
-            .padding(.horizontal, 14).padding(.vertical, 8).background(.orange.opacity(0.12))
-            Divider()
+            .padding(.horizontal, 12).padding(.vertical, 8).background(.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+            .padding(.horizontal, 16).padding(.top, 12)
         }
     }
 }
@@ -319,9 +325,9 @@ struct ReaderTools: View {
             Button("移除高亮", systemImage: "eraser") { pdf.removeHighlight() }.help("移除所选文字上的高亮")
             Spacer()
             BarField(prompt: "在 PDF 中查找", text: $pdf.query, slim: true).imageScale(.medium).onSubmit { pdf.findNext() }.frame(width: 220)
-            Button("信息和笔记", systemImage: "sidebar.right") { showInfo.toggle() }.help(showInfo ? "隐藏信息和笔记" : "显示信息和笔记")
+            Button("信息", systemImage: "sidebar.right") { showInfo.toggle() }.help(showInfo ? "隐藏信息" : "显示信息")
         }
         .labelStyle(.iconOnly).buttonStyle(.borderless).imageScale(.large)
-        .padding(.horizontal, 14).frame(height: 40)
+        .padding(.horizontal, 16).frame(height: 40)
     }
 }

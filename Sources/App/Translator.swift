@@ -69,7 +69,7 @@ struct TranslationText: View {
             } else {
                 HStack(spacing: 8) { ProgressView().controlSize(.small); Text("正在翻译…").foregroundStyle(.secondary) }.frame(maxWidth: .infinity, alignment: .leading)
             }
-        }.padding(14)
+        }.padding(16)
     }
 }
 
