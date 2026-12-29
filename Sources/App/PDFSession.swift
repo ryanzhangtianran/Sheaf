@@ -258,10 +258,11 @@ final class ReaderView: PDFView {
     var deletion: (NSPoint) -> (() -> Void)? = { _ in nil }
     private var delete: (() -> Void)?
 
+    // Only for highlights: the system's menu repeats the tool row and offers a web search.
     override func menu(for event: NSEvent) -> NSMenu? {
         delete = deletion(convert(event.locationInWindow, from: nil))
-        guard delete != nil else { return super.menu(for: event) }
-        let menu = NSMenu()  // the system has none for highlights
+        guard delete != nil else { return nil }
+        let menu = NSMenu()
         menu.addItem(withTitle: "删除高亮", action: #selector(deleteHighlight), keyEquivalent: "").target = self
         return menu
     }
