@@ -224,7 +224,7 @@ struct NewCollection: View {
     @FocusState private var focused: Bool
 
     var body: some View {
-        Label { TextField("新分类的名称", text: $name.text, prompt: Text("名称")).textFieldStyle(.plain).focused($focused) } icon: { Image(systemName: "folder") }
+        Label { TextField("新分类的名称", text: $name.text, prompt: Text(verbatim: "")).textFieldStyle(.plain).focused($focused) } icon: { Image(systemName: "folder") }
             .padding(.vertical, 3).padding(.leading, CGFloat(depth) * 14)
             .onAppear { DispatchQueue.main.async { focused = true } }
             .onSubmit { done(name.text) }
