@@ -320,8 +320,8 @@ struct ItemList: View {
     var body: some View {
         GeometryReader { space in
             ItemTable(m: m, rows: m.rows, selection: m.selection, sort: m.sort, isEmpty: m.library.items.isEmpty,
-                      hidden: m.active != nil, wide: space.size.width > 1310, showInfo: $showInfo).equatable()
-        }
+                      hidden: m.active != nil, wide: space.size.width > 1310, height: space.size.height, showInfo: $showInfo).equatable()
+        }.padding(.bottom, 5)  // as above the first row
     }
 }
 
@@ -331,20 +331,24 @@ struct ItemTable: View, Equatable {
     let m: AppModel  // not observed
     let rows: [Item], selection: Set<String>, sort: [KeyPathComparator<Item>], isEmpty: Bool, hidden: Bool
     let wide: Bool  // then titles have room enough, and the other columns share the rest
+    let height: CGFloat
     @Binding var showInfo: Bool
 
     static func == (a: Self, b: Self) -> Bool {
-        a.hidden && b.hidden || a.wide == b.wide && a.isEmpty == b.isEmpty && a.selection == b.selection && a.sort == b.sort && a.rows == b.rows
+        a.hidden && b.hidden || a.wide == b.wide && a.height == b.height && a.isEmpty == b.isEmpty && a.selection == b.selection && a.sort == b.sort && a.rows == b.rows
     }
 
     var body: some View {
+        // Rows of 40 or a little more, so that the last one in sight ends at the bottom edge and is not cut. The header takes 28 and the gap below it 5.
+        let room = height - 33, count = max(1, (room / 40).rounded(.down)), rowHeight = max(40, (room / count * 2).rounded(.down) / 2)
+        let taller = Set(rows.prefix(max(0, Int((room - count * rowHeight) * 2))).map(\.id))  // the system rounds up to half points: what is left goes to the first ones
         Table(of: Item.self, selection: Binding { m.selection } set: { m.selection = $0 }, sortOrder: Binding { m.sort } set: { m.sort = $0 }) {
             // At launch the columns get their ideal widths and are only ever stretched, so with the info column open more would not fit.
             TableColumn("标题", value: \.shownTitle, comparator: .localizedStandard) { item in
                 HStack(spacing: 6) {
                     Image(systemName: "doc.text.fill").imageScale(.small).foregroundStyle(.secondary).opacity(item.files.isEmpty ? 0 : 1).accessibilityLabel("有 PDF").accessibilityHidden(item.files.isEmpty)
                     typeset(item.shownTitle).lineLimit(1)
-                }.frame(minHeight: 28).help(item.shownTitle)  // sets the height of the row
+                }.frame(minHeight: rowHeight - 8 + (taller.contains(item.id) ? 0.5 : 0)).help(item.shownTitle)  // sets the height of the row
             }.width(min: 200, ideal: 200, max: wide ? 860 : nil)
             TableColumn("作者", value: \.authors, comparator: .localizedStandard) { Text($0.byline).lineLimit(1).foregroundStyle(.secondary) }.width(min: 80, ideal: 80, max: wide ? 240 : 170)  // the tight limits leave spare width to the title
             TableColumn("年份", value: \.year) { Text($0.year).foregroundStyle(.secondary) }.width(min: 44, ideal: 44, max: wide ? 80 : 52)
@@ -359,7 +363,7 @@ struct ItemTable: View, Equatable {
             }.width(min: 104, ideal: 104, max: wide ? 140 : 110)
             TableColumn("添加日期", value: \.added) { Text($0.added, format: Date.ISO8601FormatStyle(timeZone: .current).year().month().day()).monospacedDigit().lineLimit(1).foregroundStyle(.secondary) }.width(min: 88, ideal: 88, max: wide ? 130 : 92)
         } rows: { ForEach(rows) { TableRow($0).draggable($0.id) } }
-        .environment(\.defaultMinListRowHeight, 36)  // the stripes below the last entry follow this
+        .environment(\.defaultMinListRowHeight, rowHeight)  // the stripes below the last entry follow this
         .contextMenu(forSelectionType: String.self) { ids in
             if !ids.isEmpty {
                 if ids.count == 1, let item = m.library.items[ids.first!] {
