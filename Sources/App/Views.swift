@@ -80,14 +80,15 @@ func pickPDFs(_ use: ([URL]) -> Void) {
 
 struct ContentView: View {
     @EnvironmentObject var m: AppModel
+    @StateObject private var sheet = SheetEdge()
 
     var body: some View {
         ZStack(alignment: .top) {
             // Stays in place behind a PDF, so the list is where it was on return.
-            LibraryPage().opacity(m.active == nil ? 1 : 0).disabled(m.active != nil).accessibilityHidden(m.active != nil)
+            LibraryPage(sheet: sheet).opacity(m.active == nil ? 1 : 0).disabled(m.active != nil).accessibilityHidden(m.active != nil)
             if let tab = m.tabs.first(where: { $0.id == m.active }) { Reader(tab: tab).belowTabs().background(Color(nsColor: .windowBackgroundColor)) }
         }
-        .overlay(alignment: .top) { TabBar().ignoresSafeArea(edges: .top) }
+        .overlay(alignment: .top) { TabBar(sheet: sheet).ignoresSafeArea(edges: .top) }
         .background(ToolbarRow())
         .frame(minWidth: 820, minHeight: 480)
         .navigationTitle(m.tabs.first { $0.id == m.active }.map(m.title) ?? "Sheaf")
@@ -101,8 +102,12 @@ struct ContentView: View {
     }
 }
 
+/// Where the sheet of the library starts, in the window: the tabs line up with it, also in front of a PDF.
+final class SheetEdge: ObservableObject { @Published var x: CGFloat = 220 }
+
 struct LibraryPage: View {
     @EnvironmentObject var m: AppModel
+    let sheet: SheetEdge
     @AppStorage("libraryInfo") private var showInfo = false
 
     var body: some View {
@@ -149,6 +154,7 @@ struct LibraryPage: View {
                     }
                 }
             }
+            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minX } action: { sheet.x = $0 }
             .floating()
         }
     }

@@ -99,6 +99,7 @@ extension AppModel {
 /// Shares the row of the window's close button: the library, the open PDFs, and what is running.
 struct TabBar: View {
     @EnvironmentObject var m: AppModel
+    @ObservedObject var sheet: SheetEdge
 
     var body: some View {
         HStack(spacing: 8) {
@@ -106,20 +107,12 @@ struct TabBar: View {
             if let text = m.finding { running(text, stop: m.stopSearch) }
             if !m.downloading.isEmpty { running("正在下载 \(m.downloading.count) 个 PDF") }
             if let text = m.status ?? m.note { running(text, stop: m.stop) }
-            if !m.tabs.isEmpty {
-                Menu {
-                    Button("文献库") { m.select(nil) }
-                    Divider()
-                    ForEach(m.tabs) { tab in Button(m.title(tab)) { m.select(tab.id) } }
-                } label: { Label("所有标签页", systemImage: "chevron.down").labelStyle(.iconOnly) }
-                    .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).imageScale(.small).frame(width: TabBar.button, height: TabBar.button).glass(Circle()).help("所有标签页")
-            }
             Button { m.syncNow() } label: {
                 if m.status == nil { Image(systemName: "arrow.triangle.2.circlepath") } else { ProgressView().controlSize(.small).scaleEffect(0.7) }
             }.buttonStyle(.plain).imageScale(.small).frame(width: TabBar.button, height: TabBar.button).glass(Circle()).disabled(m.status != nil).help("WebDAV 同步（⌘S）").accessibilityLabel("同步")
         }
         .frame(height: TabBar.height).frame(height: TabBar.row)
-        .padding(.leading, 94).padding(.trailing, 10)  // in line with the sheet below
+        .padding(.leading, max(94, sheet.x)).padding(.trailing, 10)  // in line with the sheet below, but clear of the window's buttons
         .background(SidebarShade())  // or the sidebar's edge shows through the glass
     }
 
