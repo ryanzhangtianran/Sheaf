@@ -5,7 +5,7 @@ import SwiftUI
 /// The single open PDF. Showing another one, or none, frees the previous document.
 @MainActor
 final class PDFSession: ObservableObject {
-    private(set) var view = makeView()
+    private(set) var view = makeView() { didSet { offerDeletion() } }
     private var restoring = false
     private let links = LinkStyle()
     let library: Library
@@ -23,6 +23,7 @@ final class PDFSession: ObservableObject {
 
     init(_ library: Library) {
         self.library = library
+        defer { offerDeletion() }
         watching = [
             NotificationCenter.default.addObserver(forName: .PDFViewSelectionChanged, object: nil, queue: .main) { [weak self] note in
                 let from = note.object as? PDFView
@@ -34,6 +35,8 @@ final class PDFSession: ObservableObject {
             },
         ]
     }
+
+    private func offerDeletion() { view.deletion = { [weak self] in self?.deletion(at: $0) } }
 
     private func selectionChanged() {
         selecting?.cancel()
@@ -125,17 +128,14 @@ final class PDFSession: ObservableObject {
         return view.isFlipped ? r : CGRect(x: r.minX, y: view.bounds.height - r.maxY, width: r.width, height: r.height)
     }
 
-    var selectionIsHighlighted: Bool {
-        (view.currentSelection?.selectionsByLine() ?? []).contains { line in
-            line.pages.contains { page in page.annotations.contains { $0.type == "Highlight" && covers($0.bounds, line.bounds(for: page)) } }
-        }
-    }
-
     func highlight() {
-        let chosen = UserDefaults.standard.string(forKey: "highlightColor"), color = highlightColors.first { $0.id == chosen }?.color ?? .systemYellow
+        let chosen = UserDefaults.standard.string(forKey: "highlightColor"), color = highlightColors.first { $0.id == chosen }?.color ?? .systemYellow, mark = UUID().uuidString
         eachSelectedLine { page, bounds in
+            // A new one takes the place of those it covers, or they would add up to a darker colour.
+            for a in page.annotations where a.type == "Highlight" && covers(a.bounds, bounds) && a.bounds.minX > bounds.minX - 1 && a.bounds.maxX < bounds.maxX + 1 { page.removeAnnotation(a) }
             let a = PDFAnnotation(bounds: bounds, forType: .highlight, withProperties: nil)
             a.color = color
+            a.setValue(mark, forAnnotationKey: Self.mark)
             page.addAnnotation(a)
         }
         view.clearSelection()
@@ -148,9 +148,48 @@ final class PDFSession: ObservableObject {
         view.clearSelection()
     }
 
+    /// The same for all lines of one highlight.
+    private static let mark = PDFAnnotationKey(rawValue: "/SheafMark")
+
+    /// What deletes the highlight at this point of the view, if there is one.
+    private func deletion(at point: NSPoint) -> (() -> Void)? {
+        guard let page = view.page(for: point, nearest: false) else { return nil }
+        let at = view.convert(point, to: page)
+        guard let hit = page.annotations.last(where: { $0.type == "Highlight" && $0.bounds.contains(at) }) else { return nil }
+        return { [weak self] in self?.delete(hit, on: page) }
+    }
+
+    private func delete(_ hit: PDFAnnotation, on page: PDFPage) {
+        guard let doc = view.document else { return }
+        func drop(_ these: [PDFAnnotation], _ page: PDFPage) {
+            these.forEach(page.removeAnnotation)
+            view.annotationsChanged(on: page)
+        }
+        func mark(_ a: PDFAnnotation) -> String? { a.value(forAnnotationKey: Self.mark) as? String }
+        if let own = mark(hit) {
+            let n = doc.index(for: page)
+            for way in [Array(n..<doc.pageCount), (0..<n).reversed()] {
+                for i in way {
+                    guard let page = doc.page(at: i), case let these = page.annotations.filter({ mark($0) == own }), !these.isEmpty else { break }
+                    drop(these, page)
+                }
+            }
+        } else {
+            let like = page.annotations.filter { $0.type == "Highlight" && mark($0) == nil && $0.color == hit.color }
+            guard let i = like.firstIndex(of: hit) else { return }
+            drop(highlightLines(of: i, in: like.map(\.bounds)).map { like[$0] }, page)
+        }
+        view.clearSelection()
+        changed()
+    }
+
     private func eachSelectedLine(_ body: (PDFPage, CGRect) -> Void) {
         guard let lines = view.currentSelection?.selectionsByLine(), !lines.isEmpty else { return }
         for line in lines { for page in line.pages { body(page, line.bounds(for: page)); view.annotationsChanged(on: page) } }
+        changed()
+    }
+
+    private func changed() {
         dirty = true
         pendingSave?.cancel()
         pendingSave = Task { [weak self] in
@@ -171,7 +210,7 @@ final class PDFSession: ObservableObject {
         while !save(quietly: true) {
             let alert = NSAlert()
             alert.messageText = "这个 PDF 的高亮没能保存"
-            alert.informativeText = "可能是磁盘已满，或者文件夹不能写入。放弃的话，上次保存之后加上或移除的高亮会丢失。"
+            alert.informativeText = "可能是磁盘已满，或者文件夹不能写入。放弃的话，上次保存之后加上或删除的高亮会丢失。"
             for title in ["再试一次", "取消", "放弃这些高亮"] { alert.addButton(withTitle: title) }
             alert.buttons[2].hasDestructiveAction = true
             switch alert.runModal() {
@@ -215,6 +254,19 @@ final class LinkStyle: NSObject, PDFDocumentDelegate {
 /// A page position only holds once the view has its size.
 final class ReaderView: PDFView {
     private var waiting: (() -> Void)?
+    /// What deletes the highlight at a point, or nil: offered on a right click.
+    var deletion: (NSPoint) -> (() -> Void)? = { _ in nil }
+    private var delete: (() -> Void)?
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        delete = deletion(convert(event.locationInWindow, from: nil))
+        guard delete != nil else { return super.menu(for: event) }
+        let menu = NSMenu()  // the system has none for highlights
+        menu.addItem(withTitle: "删除高亮", action: #selector(deleteHighlight), keyEquivalent: "").target = self
+        return menu
+    }
+
+    @objc private func deleteHighlight() { delete?() }
 
     func whenLaidOut(_ body: @escaping () -> Void) {
         if window != nil, bounds.width > 0 { body() } else { waiting = body }

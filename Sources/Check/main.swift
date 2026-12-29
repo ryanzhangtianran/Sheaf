@@ -193,6 +193,9 @@ func makePDF(_ text: String) throws -> URL {
     let line = CGRect(x: 50, y: 100, width: 200, height: 12)
     expect(covers(line, line) && covers(line.insetBy(dx: 40, dy: 1), line) && covers(CGRect(x: 50, y: 76, width: 200, height: 36), line)
         && !covers(line.offsetBy(dx: 0, dy: 10), line) && !covers(line.offsetBy(dx: 0, dy: -10), line) && !covers(line.offsetBy(dx: 220, dy: 0), line), "a highlight is removed without its neighbours")
+    // Two lines and the start of a third; below them one that starts in the middle of a line, and one further down.
+    let boxes = [CGRect(x: 150, y: 100, width: 100, height: 12), CGRect(x: 50, y: 86, width: 200, height: 12), CGRect(x: 50, y: 72, width: 60, height: 12), CGRect(x: 100, y: 58, width: 90, height: 12), CGRect(x: 50, y: 20, width: 200, height: 12)]
+    expect((0...2).allSatisfy { highlightLines(of: $0, in: boxes) == [0, 1, 2] } && highlightLines(of: 3, in: boxes) == [3] && highlightLines(of: 4, in: boxes) == [4], "the lines of one highlight are deleted together")
 
     var here = Item(), there: Item
     (here.title, here.tags, here.notes) = ("T", ["a"], "base")

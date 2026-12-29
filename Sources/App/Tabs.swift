@@ -112,7 +112,9 @@ struct TabBar: View {
             }.buttonStyle(.plain).imageScale(.small).frame(width: TabBar.button, height: TabBar.button).glass(Circle()).disabled(m.status != nil).help("WebDAV 同步（⌘S）").accessibilityLabel("同步")
         }
         .frame(height: TabBar.height).frame(height: TabBar.row)
-        .padding(.leading, max(94, sheet.x)).padding(.trailing, 10)  // in line with the sheet below, but clear of the window's buttons
+        // In line with the sheet of the library, in front of a PDF next to the window's buttons.
+        .padding(.leading, m.active == nil ? max(94, sheet.x) : 94).padding(.trailing, 10)
+        .animation(.easeOut(duration: 0.2), value: m.active == nil)
         .background(SidebarShade())  // or the sidebar's edge shows through the glass
     }
 

@@ -32,7 +32,7 @@ struct SheafApp: App {
             }
             CommandMenu("阅读") {
                 Button("高亮所选") { m.pdf.highlight() }.keyboardShortcut("h", modifiers: [.command, .shift])
-                Button("移除所选高亮") { m.pdf.removeHighlight() }
+                Button("删除所选高亮") { m.pdf.removeHighlight() }
                 Button("翻译所选或本页") { m.translatePDF() }.keyboardShortcut("t", modifiers: [.command, .control])
             }
         }
@@ -102,7 +102,7 @@ struct ContentView: View {
     }
 }
 
-/// Where the sheet of the library starts, in the window: the tabs line up with it, also in front of a PDF.
+/// Where the sheet of the library starts, in the window: the tabs line up with it.
 final class SheetEdge: ObservableObject { @Published var x: CGFloat = 220 }
 
 struct LibraryPage: View {

@@ -191,6 +191,21 @@ public func writePDF(_ doc: PDFDocument, to url: URL) throws {
 /// Whether a highlight is on this line. The boxes of tightly set lines overlap a little.
 public func covers(_ highlight: CGRect, _ line: CGRect) -> Bool { highlight.intersection(line).height > min(highlight.height, line.height) / 2 }
 
+/// The boxes that belong to the same highlight as box `i`, for files that do not say so: each next one continues the
+/// text of the one before, on the same line or from the start of the next.
+public func highlightLines(of i: Int, in all: [CGRect]) -> Set<Int> {
+    func continues(_ a: CGRect, _ b: CGRect) -> Bool {
+        let h = min(a.height, b.height)
+        if abs(a.midY - b.midY) < h / 2 { return b.minX > a.midX && b.minX - a.maxX < h }
+        return b.midY < a.midY && a.minY - b.maxY < h && b.minX < a.minX + 2 * h && b.maxX < a.maxX + 2 * h
+    }
+    var found: Set = [i], new = [i]
+    while let j = new.popLast() {
+        for k in all.indices where !found.contains(k) && (continues(all[j], all[k]) || continues(all[k], all[j])) { found.insert(k); new.append(k) }
+    }
+    return found
+}
+
 private func color(_ hex: String) -> NSColor {
     guard let v = Int(hex.dropFirst(), radix: 16) else { return .systemYellow }
     return NSColor(srgbRed: CGFloat(v >> 16 & 255) / 255, green: CGFloat(v >> 8 & 255) / 255, blue: CGFloat(v & 255) / 255, alpha: 1)
