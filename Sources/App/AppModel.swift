@@ -71,8 +71,10 @@ final class AppModel: ObservableObject {
         }
         pdf.onSelection = { [weak self] text in
             guard let self else { return }
-            guard let text, text.count <= 3000, UserDefaults.standard.object(forKey: "translateSelection") as? Bool ?? true, let at = self.pdf.selectionRect else { return self.translator.close() }
-            self.translator.start(text, at: at)
+            guard let text, let at = self.pdf.selectionRect else { return self.translator.close() }
+            let translate = text.count <= 3000 && text.contains(where: \.isLetter) && UserDefaults.standard.object(forKey: "translateSelection") as? Bool ?? true
+            self.translator.highlighted = self.pdf.selectionIsHighlighted
+            self.translator.start(translate ? text : "", at: at)
         }
         pdf.onScroll = { [weak self] in if let self, self.translator.anchor != nil, let at = self.pdf.selectionRect { self.translator.anchor = at } }
         pdf.onError = { [weak self] in self?.message = $0.localizedDescription }
@@ -143,6 +145,7 @@ final class AppModel: ObservableObject {
     func translatePDF() {
         let text = pdf.textToTranslate
         guard !text.isEmpty else { return flash("这里没有可翻译的文字") }
+        translator.highlighted = pdf.selectionRect == nil ? nil : pdf.selectionIsHighlighted
         translator.start(text, at: pdf.selectionRect ?? CGRect(x: pdf.view.bounds.midX, y: 4, width: 0, height: 0))
     }
 

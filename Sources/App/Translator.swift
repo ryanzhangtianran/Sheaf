@@ -1,14 +1,17 @@
 import Core
 import SwiftUI
 
-/// One translation and the card that shows it. Separate from AppModel, so that nothing else is redrawn for it.
+/// The card at the selected text: highlighting, and a translation. Separate from AppModel, so that nothing else is redrawn for it.
 @MainActor
 final class Translator: ObservableObject {
+    /// "" when nothing is to be translated.
     @Published private(set) var text = ""
     @Published private(set) var result: Translated?
     @Published private(set) var problem: String?
     /// What the card points at, measured from the top left of the PDF. nil: no card.
     @Published var anchor: CGRect?
+    /// Whether some of the selection is highlighted already. nil: nothing is selected. Set before `start`.
+    var highlighted: Bool?
     private var task: Task<Void, Never>?
     private static var known: [String: Translated] = [:]  // this session's, so selecting something again costs nothing
     private static var key: String?
@@ -26,6 +29,7 @@ final class Translator: ObservableObject {
     func start(_ text: String, at rect: CGRect) {
         task?.cancel()
         (self.text, result, problem, anchor) = (text, nil, nil, rect)
+        guard !text.isEmpty else { return }
         task = Task {
             do {
                 let service = try Self.service(), id = "\(service) \(text)"
@@ -50,7 +54,7 @@ struct TranslationText: View {
     @ObservedObject var translator: Translator
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        Group {
             if let result = translator.result {
                 AsHighAsNeeded(limit: 300) {
                     ScrollView { Text(result.text).lineSpacing(4).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }.scrollBounceBehavior(.basedOnSize)
@@ -69,7 +73,7 @@ struct TranslationText: View {
             } else {
                 HStack(spacing: 8) { ProgressView().controlSize(.small); Text("正在翻译…").foregroundStyle(.secondary) }.frame(maxWidth: .infinity, alignment: .leading)
             }
-        }.padding(16)
+        }
     }
 }
 
@@ -86,21 +90,37 @@ struct AsHighAsNeeded: SwiftUI.Layout {
 }
 
 /// The card next to the selected text: below it, or above where there is more room.
-struct TranslationCard: View {
+struct SelectionCard: View {
     @ObservedObject var translator: Translator
+    let pdf: PDFSession
 
     var body: some View {
         GeometryReader { space in
             if let at = translator.anchor {
                 let width = min(400, space.size.width - 24), below = space.size.height - at.maxY > min(260, at.minY)
-                TranslationText(translator: translator)
+                let inside = max(space.size.height - at.maxY, at.minY) < 70 && at.maxY > 0 && at.minY < space.size.height  // the selection fills the view
+                VStack(alignment: .leading, spacing: 10) {
+                    if below { buttons }  // next to the text, where they stay when the translation arrives
+                    if !translator.text.isEmpty { TranslationText(translator: translator) }
+                    if !below { buttons }
+                }
+                    .padding(translator.text.isEmpty ? 8 : 16)
+                    .frame(width: translator.text.isEmpty ? nil : width)
                     .background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 14))
                     .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(.quaternary) }
                     .shadow(color: .black.opacity(0.18), radius: 16, y: 6)
-                    .frame(width: width)
                     .frame(width: width, height: space.size.height, alignment: below ? .top : .bottom)
-                    .offset(x: min(max(12, at.midX - width / 2), space.size.width - width - 12), y: below ? at.maxY + 8 : at.minY - 8 - space.size.height)
+                    .offset(x: min(max(12, at.midX - width / 2), space.size.width - width - 12), y: inside ? (below ? 12 : -12) : below ? at.maxY + 8 : at.minY - 8 - space.size.height)
             }
         }.clipped()
+    }
+
+    @ViewBuilder private var buttons: some View {
+        if let highlighted = translator.highlighted {
+            HStack(spacing: 8) {
+                Button("高亮", systemImage: "highlighter") { pdf.highlight() }.help("高亮所选文字（⇧⌘H）")
+                if highlighted { Button("移除高亮", systemImage: "eraser") { pdf.removeHighlight() }.help("移除所选文字上的高亮") }
+            }
+        }
     }
 }

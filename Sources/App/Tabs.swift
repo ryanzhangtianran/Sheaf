@@ -299,7 +299,7 @@ struct Reader: View {
             HStack(spacing: 0) {
                 if m.pdf.file != nil {
                     PDFPane(session: m.pdf).id(ObjectIdentifier(m.pdf.view))
-                        .overlay { TranslationCard(translator: m.translator) }
+                        .overlay { SelectionCard(translator: m.translator, pdf: m.pdf) }
                 } else {
                     ContentUnavailableView("打不开这个 PDF", systemImage: "doc.questionmark").frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
@@ -320,9 +320,7 @@ struct ReaderTools: View {
         HStack(spacing: 14) {
             Button("缩小", systemImage: "minus.magnifyingglass") { pdf.view.zoomOut(nil) }.help("缩小")
             Button("放大", systemImage: "plus.magnifyingglass") { pdf.view.zoomIn(nil) }.help("放大")
-            Divider().frame(height: 16)
-            Button("高亮", systemImage: "highlighter") { pdf.highlight() }.help("高亮所选文字（⇧⌘H）")
-            Button("移除高亮", systemImage: "eraser") { pdf.removeHighlight() }.help("移除所选文字上的高亮")
+            Button("适合窗口", systemImage: "arrow.left.and.right.square") { pdf.view.autoScales = true }.help("页面宽度适合窗口")
             Spacer()
             BarField(prompt: "在 PDF 中查找", text: $pdf.query, slim: true).imageScale(.medium).onSubmit { pdf.findNext() }.frame(width: 220)
             Button("信息", systemImage: "sidebar.right") { showInfo.toggle() }.help(showInfo ? "隐藏信息" : "显示信息")

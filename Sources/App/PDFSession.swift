@@ -37,7 +37,7 @@ final class PDFSession: ObservableObject {
 
     private func selectionChanged() {
         selecting?.cancel()
-        guard !finding, !restoring, let now = view.currentSelection?.string, now.contains(where: \.isLetter) else { return onSelection(nil) }
+        guard !finding, !restoring, let now = view.currentSelection?.string, now.contains(where: { !$0.isWhitespace }) else { return onSelection(nil) }
         selecting = Task { [weak self] in
             // It changes with every move of the mouse: wait until the button is up and nothing follows.
             repeat { try? await Task.sleep(for: .milliseconds(300)) } while !Task.isCancelled && NSEvent.pressedMouseButtons & 1 != 0
@@ -120,9 +120,15 @@ final class PDFSession: ObservableObject {
 
     /// The selection as SwiftUI places it in the view, from the top. It may have been scrolled out of sight.
     var selectionRect: CGRect? {
-        guard let selected = view.currentSelection, let page = selected.pages.first else { return nil }
-        let r = view.convert(selected.bounds(for: page), from: page)
+        guard let selected = view.currentSelection, let first = selected.pages.first, let last = selected.pages.last else { return nil }
+        let r = view.convert(selected.bounds(for: first), from: first).union(view.convert(selected.bounds(for: last), from: last))
         return view.isFlipped ? r : CGRect(x: r.minX, y: view.bounds.height - r.maxY, width: r.width, height: r.height)
+    }
+
+    var selectionIsHighlighted: Bool {
+        (view.currentSelection?.selectionsByLine() ?? []).contains { line in
+            line.pages.contains { page in page.annotations.contains { $0.type == "Highlight" && covers($0.bounds, line.bounds(for: page)) } }
+        }
     }
 
     func highlight() {
@@ -189,22 +195,18 @@ final class PDFSession: ObservableObject {
     }
 }
 
-/// Gives links a look of their own, on screen only: a line instead of the coloured box of some papers, and a light tint
+/// Gives links a look of their own, on screen only: without the coloured box of some papers, and with a light tint
 /// while pressed, where the system covers the words.
 final class LinkStyle: NSObject, PDFDocumentDelegate {
     final class Link: PDFAnnotation {
         override func draw(with box: PDFDisplayBox, in context: CGContext) {
+            guard isHighlighted else { return }
             context.saveGState()
             defer { context.restoreGState() }
             if let page { context.concatenate(page.transform(for: box)) }
-            if isHighlighted {
-                context.setFillColor(NSColor.systemBlue.withAlphaComponent(0.22).cgColor)
-                context.addPath(CGPath(roundedRect: bounds.insetBy(dx: -1, dy: -0.5), cornerWidth: 2.5, cornerHeight: 2.5, transform: nil))
-                context.fillPath()
-            } else if (border?.lineWidth ?? 1) > 0 {
-                context.setFillColor(NSColor.systemBlue.withAlphaComponent(0.55).cgColor)
-                context.fill(CGRect(x: bounds.minX, y: bounds.minY, width: bounds.width, height: 0.6))
-            }
+            context.setFillColor(NSColor.systemBlue.withAlphaComponent(0.22).cgColor)
+            context.addPath(CGPath(roundedRect: bounds.insetBy(dx: -1, dy: -0.5), cornerWidth: 2.5, cornerHeight: 2.5, transform: nil))
+            context.fillPath()
         }
     }
     func `class`(forAnnotationType type: String) -> AnyClass { type.hasSuffix("Link") ? Link.self : PDFAnnotation.self }
