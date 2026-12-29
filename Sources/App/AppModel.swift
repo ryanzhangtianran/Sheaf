@@ -318,7 +318,7 @@ final class AppModel: ObservableObject {
                 found[id] = item
             }
             let twice = found.filter { id, item in library.items.values.contains { $0.id != id && $0.isSamePaper(as: item) } }.count
-            if let problem = failed.values.first { throw Failure("有 \(failed.count) 个 PDF 没有查到：\(problem.localizedDescription)。稍后可以右键点它们，选“识别 PDF 信息”重试。") }
+            if let problem = failed.values.first { throw Failure("有 \(failed.count) 个 PDF 没有查到：\(problem.localizedDescription)。稍后可以右键点它们，选“补全文献信息”重试。") }
             self.flash((found.isEmpty ? "没有查到这是哪篇文章" : "识别出 \(found.count) 篇" + (found.count < todo.count ? "，\(todo.count - found.count) 篇没有查到" : "")) + (twice > 0 ? "，其中 \(twice) 篇在库里有重复" : ""))
         }
     }
@@ -386,7 +386,7 @@ final class AppModel: ObservableObject {
     /// One paper is looked up right away, a list in the background.
     func checkPublished(_ items: [Item]) {
         if let item = items.first, items.count == 1 {
-            return run("正在查这篇是否已录用…") {
+            return run("正在查询录用情况…") {
                 try await Search.shared.publications(of: items) { self.keep($0, askedAgain: true) }
                 self.flash(self.library.items[item.id]?.published.map { "这篇已被 \($0.label) 录用" } ?? "没查到这篇被录用")
             }
@@ -394,7 +394,7 @@ final class AppModel: ObservableObject {
         let todo = items.filter { !$0.isPublished }
         guard !todo.isEmpty else { return flash("这些文章都已正式发表") }
         asked.formUnion(todo.map(\.id))
-        flash("正在后台查 \(todo.count) 篇是否已录用")
+        flash("正在后台查询 \(todo.count) 篇的录用情况")
         checkByItself()
     }
 

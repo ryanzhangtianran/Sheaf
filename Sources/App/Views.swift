@@ -19,7 +19,7 @@ struct SheafApp: App {
             CommandGroup(replacing: .newItem) {
                 Button("添加 PDF…") { pickPDFs { m.addPDFs($0) } }.keyboardShortcut("o")
                 Button("导出 BibTeX…") { m.exportBibTeX(m.batch) }.keyboardShortcut("e")
-                Button("查是否已录用") { m.checkPublished(m.batch) }.keyboardShortcut("k").disabled(m.status != nil)
+                Button("查询录用情况") { m.checkPublished(m.batch) }.keyboardShortcut("k").disabled(m.status != nil)
                 Divider()
                 Button("WebDAV 同步") { m.syncNow() }.keyboardShortcut("s")
             }
@@ -212,7 +212,7 @@ struct CollectionMenu: View {
     let ids: Set<String>
 
     var body: some View {
-        Menu("放进分类", systemImage: "folder.badge.plus") {
+        Menu("添加到分类", systemImage: "folder.badge.plus") {
             ForEach(m.collections, id: \.self) { path in
                 Toggle(path, isOn: Binding { ids.allSatisfy { m.library.items[$0]?.collections.contains(path) == true } } set: { on in
                     if on { return m.file(ids, into: path) }
@@ -402,16 +402,18 @@ struct ItemTable: View, Equatable {
         .contextMenu(forSelectionType: String.self) { ids in
             if !ids.isEmpty {
                 if ids.count == 1, let item = m.library.items[ids.first!] {
-                    if item.files.isEmpty { Button("添加 PDF…") { pickPDFs { m.addPDFs($0, to: item.id) } } } else { Button("阅读 PDF") { m.open(item) } }
-                    Button("信息") { m.selection = ids; showInfo = true }
+                    if item.files.isEmpty { Button("添加 PDF…") { pickPDFs { m.addPDFs($0, to: item.id) } } } else { Button("打开 PDF") { m.open(item) } }
+                    Button("显示信息") { m.selection = ids; showInfo = true }
                     Divider()
                 }
                 CollectionMenu(ids: ids)
-                if ids.contains(where: { m.library.items[$0]?.canBeCompleted == true }) { Button("识别 PDF 信息") { m.selection = ids; m.identify(m.selected) } }
-                Button("查是否已录用") { m.selection = ids; m.checkPublished(m.selected) }
+                Button("查询录用情况") { m.selection = ids; m.checkPublished(m.selected) }
+                if ids.contains(where: { m.library.items[$0]?.canBeCompleted == true }) { Button("补全文献信息") { m.selection = ids; m.identify(m.selected) } }
+                Divider()
                 Button("复制 BibTeX") { m.selection = ids; m.copyBibTeX(m.selected) }
                 Button("导出 BibTeX…") { m.selection = ids; m.exportBibTeX(m.selected) }
-                Button("删除…", role: .destructive) { m.selection = ids; m.confirmDelete = true }
+                Divider()
+                Button("移到废纸篓…", role: .destructive) { m.selection = ids; m.confirmDelete = true }
             }
         } primaryAction: { ids in for id in ids { if let item = m.library.items[id] { m.open(item) } } }
         .onDeleteCommand { if m.active == nil, !m.selection.isEmpty { m.confirmDelete = true } }
@@ -457,8 +459,8 @@ struct InfoPage: View {
                         Button("添加 PDF…", systemImage: "doc.badge.plus") { pickPDFs { m.addPDFs($0, to: item.id) } }.help("添加本机上的 PDF")
                     }
                 }
-                else if item.files.count > 1 { Menu("阅读 PDF", systemImage: "book") { ForEach(item.files) { f in Button(f.name) { m.open(item, f) } } }.fixedSize() }
-                else if m.active == nil { Button("阅读 PDF", systemImage: "book") { m.open(item) }.buttonStyle(.borderedProminent) }
+                else if item.files.count > 1 { Menu("打开 PDF", systemImage: "book") { ForEach(item.files) { f in Button(f.name) { m.open(item, f) } } }.fixedSize() }
+                else if m.active == nil { Button("打开 PDF", systemImage: "book") { m.open(item) }.buttonStyle(.borderedProminent) }
             }
             Divider()
             section("作者") {} content: {
@@ -468,7 +470,7 @@ struct InfoPage: View {
                 }.textSelection(.enabled)
             }
             section("分类") {
-                CollectionMenu(ids: [item.id]).labelStyle(.iconOnly).menuStyle(.button).buttonStyle(.plain).foregroundStyle(.secondary).menuIndicator(.hidden).fixedSize().help("放进分类")
+                CollectionMenu(ids: [item.id]).labelStyle(.iconOnly).menuStyle(.button).buttonStyle(.plain).foregroundStyle(.secondary).menuIndicator(.hidden).fixedSize().help("添加到分类")
             } content: {
                 EditField(label: "分类", prompt: "用分号分隔，子分类写成 A/B", value: item.collections.joined(separator: "; ")) { text in
                     m.edit(item.id) { $0.collections = text.split(separator: ";").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty } }
