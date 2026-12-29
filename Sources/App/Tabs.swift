@@ -193,9 +193,9 @@ struct TabStrip: View {
                     .scrollIndicators(.never)
                     .onChange(of: m.active) { if let id = m.active { scroll.scrollTo(id) } }
                 }
-                .frame(width: max(0, min(room, count * (width + gap)))).clipShape(Capsule())
+                .frame(width: max(0, min(room, count * (width + gap)))).clipShape(RoundedRectangle(cornerRadius: 10))
             }
-            .padding(inset).glass(Capsule())
+            .padding(inset).glass(RoundedRectangle(cornerRadius: 14))  // round like the sheet below, and the tabs inside by as much less as they are inset
             .onHover { over in NSApp.windows.first { $0.identifier?.rawValue == "main" }?.isMovable = !over }  // a drag here sorts tabs
             .onDisappear { NSApp.windows.first { $0.identifier?.rawValue == "main" }?.isMovable = true }
         }
@@ -247,7 +247,7 @@ struct TabLabel: View {
             }
         }
         .padding(.horizontal, iconOnly ? 0 : 12).frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background { Capsule().fill(on ? .white.opacity(scheme == .dark ? 0.18 : 1) : .primary.opacity(hover.on ? 0.06 : 0)).shadow(color: .black.opacity(on ? 0.12 : 0), radius: 2, y: 0.5) }
+        .background { RoundedRectangle(cornerRadius: 10).fill(on ? .white.opacity(scheme == .dark ? 0.18 : 1) : .primary.opacity(hover.on ? 0.06 : 0)).shadow(color: .black.opacity(on ? 0.12 : 0), radius: 2, y: 0.5) }
         .contentShape(Rectangle())
         .onTapGesture(perform: select)
         .onHover { hover.on = $0 }
