@@ -31,6 +31,8 @@ struct SheafApp: App {
                 Button("重新打开关闭的标签页") { m.reopenClosed() }.keyboardShortcut("t", modifiers: [.command, .shift])
             }
             CommandMenu("阅读") {
+                Button("查找下一处") { m.pdf.findNext() }.keyboardShortcut("g").disabled(m.active == nil)
+                Button("查找上一处") { m.pdf.findNext(-1) }.keyboardShortcut("g", modifiers: [.command, .shift]).disabled(m.active == nil)
                 Button("高亮所选") { m.pdf.highlight() }.keyboardShortcut("h", modifiers: [.command, .shift])
                 Button("翻译所选或本页") { m.translatePDF() }.keyboardShortcut("t", modifiers: [.command, .control])
             }
@@ -280,11 +282,14 @@ enum Dropped: Transferable {
 struct BarField: View {
     let prompt: String
     @Binding var text: String
-    var slim = false
+    var slim = false, note = ""
+    @FocusState private var focused: Bool
     var body: some View {
         HStack(spacing: 6) {
-            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-            TextField(prompt, text: $text).textFieldStyle(.plain)
+            // Of all these fields only the one in front is enabled, so the shortcut goes to that one.
+            Button("查找", systemImage: "magnifyingglass") { focused = true }.labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(.secondary).keyboardShortcut("f").help("⌘F")
+            TextField(prompt, text: $text).textFieldStyle(.plain).focused($focused)
+            if !note.isEmpty { Text(note).font(.caption).monospacedDigit().foregroundStyle(.secondary).fixedSize() }
             if !text.isEmpty { Button("清空", systemImage: "xmark.circle.fill") { text = "" }.labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(.secondary) }
         }
         .padding(.horizontal, slim ? 8 : 10).padding(.vertical, slim ? 5 : 7)

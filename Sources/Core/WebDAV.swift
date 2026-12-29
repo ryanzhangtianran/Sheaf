@@ -54,7 +54,7 @@ public final class WebDAV: NSObject, URLSessionTaskDelegate, @unchecked Sendable
     }
 
     func download(_ path: String) async throws -> URL {
-        let (file, response) = try await session.download(for: request("GET", base.appendingPathComponent(path)))
+        let (file, response) = try await retrying { try await session.download(for: request("GET", base.appendingPathComponent(path))) }
         let code = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard code == 200 else { try? FileManager.default.removeItem(at: file); throw failure(code, "下载 \(path)") }
         return file
@@ -64,7 +64,7 @@ public final class WebDAV: NSObject, URLSessionTaskDelegate, @unchecked Sendable
     func upload(_ file: URL, to path: String, replacing: String?) async throws -> String? {
         var r = request("PUT", base.appendingPathComponent(path))
         if let replacing { ifMatch(&r, replacing) } else { r.setValue("*", forHTTPHeaderField: "If-None-Match") }
-        let (_, response) = try await session.upload(for: r, fromFile: file)
+        let (_, response) = try await retrying { [r] in try await session.upload(for: r, fromFile: file) }
         let http = response as? HTTPURLResponse
         if http?.statusCode == 412 { return nil }
         guard let http, [200, 201, 204].contains(http.statusCode) else { throw failure(http?.statusCode ?? 0, "上传 \(path)") }
@@ -101,7 +101,7 @@ public final class WebDAV: NSObject, URLSessionTaskDelegate, @unchecked Sendable
     private func send(_ method: String, _ url: URL, _ edit: (inout URLRequest) -> Void = { _ in }) async throws -> (code: Int, data: Data) {
         var r = request(method, url)
         edit(&r)
-        let (data, response) = try await session.data(for: r)
+        let (data, response) = try await retrying { [r] in try await session.data(for: r) }
         return ((response as? HTTPURLResponse)?.statusCode ?? 0, data)
     }
 

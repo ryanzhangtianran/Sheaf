@@ -2,6 +2,7 @@
 @testable import Core
 import AppKit
 import Foundation
+import Network
 import PDFKit
 import SQLite3
 import SwiftUI
@@ -229,6 +230,30 @@ func makePDF(_ text: String) throws -> URL {
     expect(try l.items.isEmpty && fm.contentsOfDirectory(atPath: l.url("files").path).isEmpty, "delete moves the entry and its PDF")
 }
 
+/// Passes connections on to a local port. The first `broken` answers to an upload are lost: it has arrived, but the sender only sees the connection end.
+func forward(to port: UInt16, broken: Int) async throws -> (port: UInt16, left: () -> Int, stop: () -> Void) {
+    let queue = DispatchQueue(label: "forward"), listener = try NWListener(using: .tcp, on: .any)
+    var left = broken, uploading = Set<ObjectIdentifier>()
+    func pass(_ a: NWConnection, _ b: NWConnection, asking: Bool) {
+        a.receive(minimumIncompleteLength: 1, maximumLength: 1 << 16) { data, _, ended, error in
+            if asking, data?.starts(with: Data("PUT".utf8)) == true { uploading.insert(ObjectIdentifier(a)) }
+            let lost = !asking && left > 0 && uploading.contains(ObjectIdentifier(b))
+            if lost { left -= 1 }
+            if lost || ended || error != nil { a.cancel(); b.cancel(); return }
+            b.send(content: data, completion: .contentProcessed { _ in pass(a, b, asking: asking) })
+        }
+    }
+    listener.newConnectionHandler = { from in
+        let to = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!, using: .tcp)
+        for c in [from, to] { c.start(queue: queue) }
+        pass(from, to, asking: true)
+        pass(to, from, asking: false)
+    }
+    listener.start(queue: queue)
+    while listener.port?.rawValue ?? 0 == 0 { try await Task.sleep(for: .milliseconds(10)) }
+    return (listener.port!.rawValue, { queue.sync { left } }, listener.cancel)
+}
+
 @MainActor func webdav(_ server: String, _ user: String, _ password: String, _ folder: URL) async throws {
     let dav = try WebDAV(server: server, user: user, password: password)
     let a = try library("a"), b = try library("b")
@@ -257,6 +282,19 @@ func makePDF(_ text: String) throws -> URL {
     let ra = try await sync(a, with: dav), rb = try await sync(b, with: dav)
     expect(ra == none && rb == none, "nothing to do the second time")
 
+    let line = try await forward(to: UInt16(URL(string: server)!.port!), broken: 2), shaky = try library("shaky"), other = try library("other")
+    let far = try WebDAV(server: "http://127.0.0.1:\(line.port)/", user: user, password: password)
+    for n in 1...6 { var i = Item(); i.title = "断线 \(n)"; try shaky.save(i); try shaky.attach(try makePDF("line \(n)"), name: "x.pdf", to: i.id) }
+    let sent = shaky.items
+    r = try await sync(shaky, with: far)
+    expect(line.left() == 0 && r.conflicts == 0 && r.skipped == 0 && r.refused.isEmpty && shaky.items.count == 14, "a sync gets past broken connections: \(r)")
+    _ = try await sync(other, with: dav)
+    expect(sent.allSatisfy { other.items[$0.key] == $0.value && Layout.isPDF(other.url($0.value.files[0])) }, "and everything has arrived")
+    for i in sent.values { try shaky.delete(i) }
+    r = try await sync(shaky, with: far, allowManyDeletions: true)  // what was synced is remembered per address
+    expect(r.deletedOnServer == 12 && r.skipped == 0, "and can be deleted again: \(r)")
+    line.stop()
+
     func edit(_ l: Library, _ n: Int, _ title: String) throws { var i = l.items[ids[n]]!; i.title = title; try l.save(i) }
     try await tick()
     try edit(b, 1, "B 改的标题")
@@ -266,7 +304,7 @@ func makePDF(_ text: String) throws -> URL {
     r = try await sync(b, with: dav)
     expect(r.uploaded == 2, "an edit and a highlight upload")
     r = try await sync(a, with: dav)
-    expect(r.downloaded == 2 && a.items[ids[1]]!.title == "B 改的标题", "the other device receives the edit")
+    expect(r.downloaded == 2 && a.items[ids[1]]!.title == "B 改的标题", "the other device receives the edit: \(r)")
     expect(PDFDocument(url: a.url(pdf))!.page(at: 0)!.annotations.count == 1, "and the highlight")
 
     try await tick()

@@ -21,7 +21,7 @@ final class AppModel: ObservableObject {
     @Published var filter = "" { didSet { sorted = nil; searchPDFs(); dropHidden() } }
     /// Whether the filter also looks at the text of the PDFs, and the PDFs it found there.
     @Published var inPDFs = UserDefaults.standard.bool(forKey: "searchPDFs") { didSet { UserDefaults.standard.set(inPDFs, forKey: "searchPDFs"); searchPDFs() } }
-    @Published private var foundPDFs: Set<String> = [] { didSet { sorted = nil; dropHidden() } }
+    @Published private(set) var foundPDFs: Set<String> = [] { didSet { sorted = nil; dropHidden() } }
     private var searching: Task<Void, Never>?
     @Published var sort = [KeyPathComparator(\Item.added, order: .reverse)] { didSet { sorted = nil } }  // set by clicking a column
     /// `rows`, kept until something it depends on changes: every redraw asks for it.

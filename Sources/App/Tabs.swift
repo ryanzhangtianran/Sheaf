@@ -19,6 +19,7 @@ extension AppModel {
             tabs.insert(ReaderTab(item: item.id, file: file.id), at: here.map { $0 + 1 } ?? tabs.count)
         }
         select(file.id)
+        if inPDFs, active == file.id, foundPDFs.contains(file.id) { pdf.find(filter) }
     }
 
     /// nil is the library. Only the PDF in front is kept in memory.
@@ -317,7 +318,7 @@ struct ReaderTools: View {
             Button("放大", systemImage: "plus.magnifyingglass") { pdf.view.zoomIn(nil) }.help("放大")
             Button("适合窗口", systemImage: "arrow.left.and.right.square") { pdf.view.autoScales = true }.help("页面宽度适合窗口")
             Spacer()
-            BarField(prompt: "在 PDF 中查找", text: $pdf.query, slim: true).imageScale(.medium).onSubmit { pdf.findNext() }.frame(width: 220)
+            BarField(prompt: "在 PDF 中查找", text: $pdf.query, slim: true, note: pdf.findNote).imageScale(.medium).onSubmit { pdf.findNext() }.frame(width: 220)
             Button("信息", systemImage: "sidebar.right") { showInfo.toggle() }.help(showInfo ? "隐藏信息" : "显示信息")
         }
         .labelStyle(.iconOnly).buttonStyle(.borderless).imageScale(.large)

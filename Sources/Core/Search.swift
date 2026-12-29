@@ -69,7 +69,7 @@ public actor Search {
     /// Downloads to a temporary file that the caller moves or deletes.
     public func downloadPDF(_ url: URL, started: @escaping @Sendable (Progress) -> Void = { _ in }) async throws -> URL {
         try await wait(for: url.host!, 3)  // only the start: several can be on their way
-        let (temp, response) = try await URLSession.shared.download(for: request(url), delegate: Starting(started))
+        let (temp, response) = try await retrying { try await URLSession.shared.download(for: request(url), delegate: Starting(started)) }
         try check(response)
         guard Layout.isPDF(temp) else { try? FileManager.default.removeItem(at: temp); throw Failure("服务器返回的不是 PDF") }
         return temp
@@ -85,7 +85,7 @@ public actor Search {
     func patient(_ r: URLRequest, every seconds: Double) async throws -> Data {
         for attempt in 1... {
             try await wait(for: r.url!.host!, seconds)
-            let (data, response) = try await URLSession.shared.data(for: r)
+            let (data, response) = try await retrying { try await URLSession.shared.data(for: r) }
             let http = response as? HTTPURLResponse
             if attempt < 6, http?.statusCode == 429 || http?.statusCode == 503 {
                 let asked = http?.value(forHTTPHeaderField: "Retry-After").flatMap(Double.init) ?? 0

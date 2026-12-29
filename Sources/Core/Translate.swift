@@ -28,7 +28,7 @@ public func translate(_ text: String, with service: TranslationService) async th
         guard let entry = await entry else { return found }
         return Translated(text: found.text + "\n\n" + entry, source: found.source + " · 有道词典")
     case let .chat(address, model, key):
-        return Translated(text: try parseChat(try await reply(to: chatRequest(text, address: address, model: model, key: key))), source: "大模型翻译")
+        return Translated(text: try parseChat(try await retrying { try await reply(to: chatRequest(text, address: address, model: model, key: key)) }), source: "大模型翻译")
     }
 }
 
@@ -88,7 +88,7 @@ func parse(_ data: Data, from service: FreeTranslation) throws -> String {
 func dictionaryEntry(_ text: String) async -> String? {
     guard text.count < 40, text.range(of: "^[A-Za-z]+(-[A-Za-z]+)*$", options: .regularExpression) != nil else { return nil }
     let r = URLRequest(url: URL(string: "https://dict.youdao.com/suggest?num=1&doctype=json&q=\(text)")!, timeoutInterval: 4)
-    return (try? await reply(to: r)).flatMap { parseEntry($0, of: text) }
+    return (try? await retrying { try await reply(to: r) }).flatMap { parseEntry($0, of: text) }
 }
 
 func parseEntry(_ data: Data, of word: String) -> String? {

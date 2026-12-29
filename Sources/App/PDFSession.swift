@@ -14,7 +14,8 @@ final class PDFSession: ObservableObject {
     var onError: (Error) -> Void = { _ in }
     private var dirty = false
     private var pendingSave: Task<Void, Never>?
-    private var matches: [PDFSelection] = [], matchedQuery = "", matchIndex = 0
+    private var matches: [PDFSelection] = [], matchedQuery = "", wanted: String?
+    @Published private var matchIndex = 0
 
     /// Called when text has been selected by hand, and with nil when it no longer is.
     var onSelection: (String?) -> Void = { _ in }
@@ -83,7 +84,7 @@ final class PDFSession: ObservableObject {
     }
 
     private func load(_ new: PDFFile?) {
-        matches = []; matchedQuery = ""
+        matches = []; matchedQuery = ""; wanted = nil
         let doc = new.flatMap { PDFDocument(url: library.url($0)) }
         doc?.delegate = links
         view.delegate = links
@@ -98,6 +99,7 @@ final class PDFSession: ObservableObject {
             guard let self, self.file?.id == new.id, self.view === view else { return }
             self.returnToPage(new)
             self.restoring = false
+            if let text = self.wanted { self.find(text) }
         }
     }
 
@@ -213,11 +215,27 @@ final class PDFSession: ObservableObject {
         return true
     }
 
-    func findNext() {
+    /// "3/55", for the text that was last looked for.
+    var findNote: String { query.isEmpty || query != matchedQuery ? "" : matches.isEmpty ? "没有找到" : "\(matchIndex + 1)/\(matches.count)" }
+
+    /// Goes to what a search of the whole library found in this PDF. Its words may be apart, then the longest one will do.
+    func find(_ text: String) {
+        guard !restoring, let doc = view.document else { wanted = text; return }
+        let words = text.split(whereSeparator: \.isWhitespace).map(String.init).sorted { $0.count > $1.count }
+        query = ([text] + words).first { !doc.findString($0, withOptions: .caseInsensitive).isEmpty } ?? text
+        findNext()
+    }
+
+    /// The first time from the page being read on.
+    func findNext(_ step: Int = 1) {
         guard let doc = view.document, !query.isEmpty else { return }
-        if matchedQuery != query { matches = doc.findString(query, withOptions: .caseInsensitive); matchedQuery = query; matchIndex = -1 }
+        if matchedQuery != query {
+            matches = doc.findString(query, withOptions: .caseInsensitive)
+            matchedQuery = query
+            let here = view.currentPage.map(doc.index) ?? 0
+            matchIndex = matches.firstIndex { $0.pages.first.map(doc.index) ?? 0 >= here } ?? 0
+        } else if !matches.isEmpty { matchIndex = (matchIndex + step + matches.count) % matches.count }
         guard !matches.isEmpty else { NSSound.beep(); return }
-        matchIndex = (matchIndex + 1) % matches.count
         finding = true
         view.setCurrentSelection(matches[matchIndex], animate: true)
         finding = false

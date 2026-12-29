@@ -78,6 +78,15 @@ public struct Failure: LocalizedError {
     public init(_ message: String) { errorDescription = message }
 }
 
+/// Proxies and home networks break off a connection now and then. Everything the app asks may be asked twice: an upload
+/// that did arrive is recognised by its contents.
+func retrying<T>(_ work: () async throws -> T) async throws -> T {
+    for pause in [1.0, 3] {
+        do { return try await work() } catch let e as URLError where e.code == .networkConnectionLost || e.code == .secureConnectionFailed { try await Task.sleep(for: .seconds(pause)) }
+    }
+    return try await work()
+}
+
 /// On disk a library is `items/<id>.json` and `files/<id>.pdf`. The WebDAV folder has the same layout.
 public enum Layout {
     public static let folders = ["files", "items"]
