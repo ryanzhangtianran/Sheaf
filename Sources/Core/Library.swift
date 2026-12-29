@@ -64,6 +64,11 @@ public struct Item: Codable, Hashable, Identifiable {
     }
 }
 
+/// "Robotics/Grasping; To read". A slash too many would make a collection without a name.
+public func collectionPaths(_ text: String) -> [String] {
+    text.split(separator: ";").map { $0.split(separator: "/").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.joined(separator: "/") }.filter { !$0.isEmpty }
+}
+
 public func newID() -> String {
     String((0..<12).map { _ in "ABCDEFGHIJKLMNPQRSTUVWXYZ23456789".randomElement()! })
 }
@@ -128,17 +133,6 @@ public final class Library: ObservableObject {
     public var hasUnsavedEdits: (String) -> Bool = { _ in false }
     public var didReplace: (String) -> Void = { _ in }
     public var trash: (URL) throws -> Void = { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }
-
-    /// Where the library is, after moving it there if need be. When that fails it stays in use where it was: never start with an empty one.
-    public nonisolated static func moved(from old: URL, to new: URL) -> URL {
-        let files = FileManager.default
-        guard !files.fileExists(atPath: new.path), files.fileExists(atPath: old.path) else { return new }
-        do {
-            try files.createDirectory(at: new.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try files.moveItem(at: old, to: new)
-            return new
-        } catch { return old }
-    }
 
     public init(root: URL) throws {
         self.root = root

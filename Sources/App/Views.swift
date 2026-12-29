@@ -32,7 +32,6 @@ struct SheafApp: App {
             }
             CommandMenu("阅读") {
                 Button("高亮所选") { m.pdf.highlight() }.keyboardShortcut("h", modifiers: [.command, .shift])
-                Button("删除所选高亮") { m.pdf.removeHighlight() }
                 Button("翻译所选或本页") { m.translatePDF() }.keyboardShortcut("t", modifiers: [.command, .control])
             }
         }
@@ -176,19 +175,61 @@ extension View {
 }
 
 struct Sidebar: View {
+    /// The row in which a new collection is being named, under `parent` or "" for the top level.
+    struct NewRow: Equatable { let parent: String, id = UUID() }
+    final class Naming: ObservableObject { @Published var row: NewRow? }
     @EnvironmentObject var m: AppModel
+    @StateObject private var naming = Naming()
 
     var body: some View {
         let counts = m.collectionCounts
         List(selection: $m.place) {
             Label("全部文献", systemImage: "books.vertical").badge(m.library.items.count).padding(.vertical, 3).tag(Place.all)
             Label("在线检索", systemImage: "globe").padding(.vertical, 3).tag(Place.search)
-            Section("分类") {
+            Section {
+                newRow(in: "")
                 ForEach(m.collections, id: \.self) { path in
                     CollectionRow(path: path).badge(counts[path] ?? 0).tag(Place.collection(path))
+                        .contextMenu {
+                            Button("新建子分类") { naming.row = NewRow(parent: path) }
+                            if counts[path] == 0 { Button("删除分类") { m.removeCollection(path) } }
+                        }
+                    newRow(in: path)
                 }
+            } header: {
+                HStack {
+                    Text("分类")
+                    Spacer()
+                    Button("新建分类", systemImage: "plus") { naming.row = NewRow(parent: "") }.labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(.secondary).help("新建分类").offset(y: -0.5)
+                }.padding(.trailing, 17.5)  // in line with the numbers
             }
         }
+    }
+
+    @ViewBuilder private func newRow(in parent: String) -> some View {
+        if let row = naming.row, row.parent == parent {
+            NewCollection(depth: parent.isEmpty ? 0 : parent.components(separatedBy: "/").count) { name in
+                guard naming.row == row else { return }  // a closed row still loses the focus, sometimes only when the next one opens
+                naming.row = nil
+                m.makeCollection(name, in: parent)
+            }.id(row.id)
+        }
+    }
+}
+
+/// The row in which a new collection gets its name. Return or a click elsewhere makes it, Esc does not.
+struct NewCollection: View {
+    let depth: Int, done: (String) -> Void
+    @StateObject private var name = Draft()
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        Label { TextField("新分类的名称", text: $name.text, prompt: Text("名称")).textFieldStyle(.plain).focused($focused) } icon: { Image(systemName: "folder") }
+            .padding(.vertical, 3).padding(.leading, CGFloat(depth) * 14)
+            .onAppear { DispatchQueue.main.async { focused = true } }
+            .onSubmit { done(name.text) }
+            .onExitCommand { done("") }
+            .onChange(of: focused) { if !focused { done(name.text) } }
     }
 }
 
@@ -324,7 +365,7 @@ struct ItemList: View {
 
     var body: some View {
         GeometryReader { space in
-            ItemTable(m: m, rows: m.rows, selection: m.selection, sort: m.sort, isEmpty: m.library.items.isEmpty,
+            ItemTable(m: m, rows: m.rows, selection: m.selection, sort: m.sort, isEmpty: m.library.items.isEmpty, filtered: !m.filter.isEmpty,
                       hidden: m.active != nil, height: space.size.height, showInfo: $showInfo).equatable().background(ColumnWidths())
         }.padding(.bottom, 5)  // as above the first row
     }
@@ -366,12 +407,12 @@ struct ColumnWidths: NSViewRepresentable {
 /// every progress message or while a PDF is in front.
 struct ItemTable: View, Equatable {
     let m: AppModel  // not observed
-    let rows: [Item], selection: Set<String>, sort: [KeyPathComparator<Item>], isEmpty: Bool, hidden: Bool
+    let rows: [Item], selection: Set<String>, sort: [KeyPathComparator<Item>], isEmpty: Bool, filtered: Bool, hidden: Bool
     let height: CGFloat
     @Binding var showInfo: Bool
 
     static func == (a: Self, b: Self) -> Bool {
-        a.hidden && b.hidden || a.height == b.height && a.isEmpty == b.isEmpty && a.selection == b.selection && a.sort == b.sort && a.rows == b.rows
+        a.hidden && b.hidden || a.height == b.height && a.isEmpty == b.isEmpty && a.filtered == b.filtered && a.selection == b.selection && a.sort == b.sort && a.rows == b.rows
     }
 
     var body: some View {
@@ -425,7 +466,9 @@ struct ItemTable: View, Equatable {
                     SettingsLink { Text("打开设置…") }
                     Button("在线检索") { m.place = .search }
                 }
-            } else if rows.isEmpty { ContentUnavailableView.search }
+            } else if rows.isEmpty {
+                if filtered { ContentUnavailableView.search } else { ContentUnavailableView("分类是空的", systemImage: "folder", description: Text("把文献或 PDF 拖到左侧的分类上")) }
+            }
         }
         .dropDestination(for: URL.self) { urls, _ in guard m.active == nil else { return false }; m.addPDFs(urls); return true }
     }
@@ -473,7 +516,7 @@ struct InfoPage: View {
                 CollectionMenu(ids: [item.id]).labelStyle(.iconOnly).menuStyle(.button).buttonStyle(.plain).foregroundStyle(.secondary).menuIndicator(.hidden).fixedSize().help("添加到分类")
             } content: {
                 EditField(label: "分类", prompt: "用分号分隔，子分类写成 A/B", value: item.collections.joined(separator: "; ")) { text in
-                    m.edit(item.id) { $0.collections = text.split(separator: ";").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty } }
+                    m.edit(item.id) { $0.collections = collectionPaths(text) }
                 }
             }
             section("BibTeX") {
@@ -635,6 +678,22 @@ let highlightColors: [(id: String, name: String, color: NSColor)] = [("yellow", 
 func applyAppearance(_ name: String) { NSApp.appearance = ["light": NSAppearance.Name.aqua, "dark": .darkAqua][name].flatMap(NSAppearance.init(named:)) }
 
 struct SettingsView: View {
+    final class Update: ObservableObject {
+        static let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
+        @Published var note = version
+        @Published var found: Release?
+        @Published var checking = false
+
+        @MainActor func check() async {
+            (checking, note) = (true, "正在检查…")
+            do {
+                let latest = try await Release.latest()
+                if latest.isNewer(than: Self.version) { found = latest }
+                note = found.map { "\(Self.version)，有新版 \($0.version)" } ?? "\(Self.version)，已是最新"
+            } catch { note = error.localizedDescription }
+            checking = false
+        }
+    }
     @EnvironmentObject var m: AppModel
     @Environment(\.dismiss) private var dismiss
     @AppStorage("appearance") private var appearance = ""
@@ -650,6 +709,7 @@ struct SettingsView: View {
     @StateObject private var chatNote = Draft()
     @StateObject private var password = Draft()
     @StateObject private var size = Draft()
+    @StateObject private var update = Update()
 
     var body: some View {
         Form {
@@ -664,6 +724,13 @@ struct SettingsView: View {
                                     .padding(3).overlay { Circle().strokeBorder(Color.primary.opacity(highlight == c.id ? 0.6 : 0), lineWidth: 1.5) }
                             }.buttonStyle(.plain).help(c.name).accessibilityLabel(c.name).accessibilityAddTraits(highlight == c.id ? .isSelected : [])
                         }
+                    }
+                }
+                LabeledContent("版本") {
+                    HStack {
+                        Text(update.note)
+                        if let new = update.found { Button("更新并重新打开") { dismiss(); m.install(new) }.disabled(m.status != nil) }
+                        else { Button("检查更新") { Task { await update.check() } }.disabled(update.checking) }
                     }
                 }
             }

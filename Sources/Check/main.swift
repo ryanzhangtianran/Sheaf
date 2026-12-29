@@ -3,6 +3,7 @@
 import AppKit
 import Foundation
 import PDFKit
+import SQLite3
 import SwiftUI
 
 var failures = 0
@@ -131,8 +132,6 @@ func makePDF(_ text: String) throws -> URL {
     let full = forum2025.completed(from: [journal, record38])
     expect(full.label == "NeurIPS 2025" && full.doi == "10.1/n" && full.pages == "1-9" && forum2025.completed(from: [journal]) == forum2025, "an acceptance gets the publisher's record of the same conference")
     expect(sameTitle("$π_{0}$: A Flow Model", "π₀: A Flow Model") && sameTitle("$\\pi_0$: A Flow Model", "π0: A flow model") && !sameTitle("π₀.₅: A Flow Model", "π₀: A Flow Model"), "titles are compared as they read")
-    var told = Item(); (told.creators, told.published) = ([Creator(full: "A B")], Publication(venue: "Conference on Robot Learning", year: "2025", source: "作者在 arXiv 的说明"))
-    expect(told.isDue(lastChecked: Date()), "what only the authors said is looked up again")
     expect(publication(dblp: "conf/iclr/WangZZCZLCPSH26")?.label == "ICLR 2026" && publication(dblp: "conf/corl/LongCWZ024")?.label == "CoRL 2024" && publication(dblp: "conf/uai/HeckermanGC95")?.label == "UAI 1995" && publication(dblp: "journals/corr/abs-2502-01143") == nil, "DBLP keys give venue and year, preprints do not count")
     func printed(_ title: String, by last: String, in venue: String) -> String? {
         var mine = Item(), hit = Item()
@@ -217,13 +216,7 @@ func makePDF(_ text: String) throws -> URL {
     let read = try? Layout.decode(stored)
     expect(read?.notes == "N" && read?.files.count == 1 && read?.published?.venue == "W" && read?.dismissed?.venue == "V", "an entry stored by an earlier version can be read")
 
-    let oldHome = work.appendingPathComponent("old"), newHome = work.appendingPathComponent("support/Sheaf")
-    try fm.createDirectory(at: oldHome, withIntermediateDirectories: true); try Data("x".utf8).write(to: oldHome.appendingPathComponent("a"))
-    try Data().write(to: work.appendingPathComponent("blocked"))
-    expect(Library.moved(from: oldHome, to: work.appendingPathComponent("blocked/Sheaf")) == oldHome && fm.fileExists(atPath: oldHome.appendingPathComponent("a").path), "a library that cannot be moved stays in use")
-    expect(Library.moved(from: oldHome, to: newHome) == newHome && fm.fileExists(atPath: newHome.appendingPathComponent("a").path) && !fm.fileExists(atPath: oldHome.path), "a library is moved whole")
-    try fm.createDirectory(at: oldHome, withIntermediateDirectories: true)
-    expect(Library.moved(from: oldHome, to: newHome) == newHome && fm.fileExists(atPath: oldHome.path) && fm.fileExists(atPath: newHome.appendingPathComponent("a").path), "and only once")
+    expect(collectionPaths("/A; B / C/; /;D") == ["A", "B/C", "D"], "a slash too many makes no nameless collection")
 
     let l = try library("core")
     try l.save(item)
@@ -337,6 +330,24 @@ func makePDF(_ text: String) throws -> URL {
         expect([a, b].allSatisfy { l in l.items[ids[n]]?.title == "还在写 \(n)" && l.items[ids[n]]!.files.allSatisfy { Layout.isPDF(l.url($0)) } && l.items[ids[n]]!.files.count == 1 }, "and keeps its PDF, with the \(editorFirst ? "edit" : "deletion") synced first")
     }
 
+    // A highlight is an edit too, though it only changes the PDF.
+    for markerFirst in [true, false] {
+        var i = Item(); i.title = "划过线"; try a.save(i)
+        try a.attach(try makePDF("marked"), name: "marked.pdf", to: i.id)
+        let f = a.items[i.id]!.files[0]
+        _ = try await sync(a, with: dav); _ = try await sync(b, with: dav)
+        try await tick()
+        let doc = PDFDocument(url: b.url(f))!
+        doc.page(at: 0)!.addAnnotation(PDFAnnotation(bounds: CGRect(x: 0, y: 0, width: 50, height: 20), forType: .highlight, withProperties: nil))
+        try writePDF(doc, to: b.url(f))
+        try a.delete(a.items[i.id]!)
+        for l in markerFirst ? [b, a, b, a] : [a, b, a, b] { _ = try await sync(l, with: dav) }
+        expect([a, b].allSatisfy { l in l.items[i.id]?.files == [f] && PDFDocument(url: l.url(f))?.page(at: 0)?.annotations.count == 1 }, "a highlight beats a deletion, with the \(markerFirst ? "highlight" : "deletion") synced first")
+        try a.delete(a.items[i.id]!)
+        _ = try await sync(a, with: dav); _ = try await sync(b, with: dav)
+        expect(b.items[i.id] == nil && !fm.fileExists(atPath: b.url(f).path), "and it can still be deleted afterwards")
+    }
+
     // test.sh limits the server to 2 MB per file.
     let bigPDF = try makePDF("big"), h = try FileHandle(forWritingTo: bigPDF)
     try h.seekToEnd(); try h.write(contentsOf: Data(count: 3_000_000)); try h.close()
@@ -392,33 +403,68 @@ func makePDF(_ text: String) throws -> URL {
     expect(r.downloaded == 50 && d.items == c.items, "another device then gets everything")
 }
 
-@MainActor func zotero(_ folder: URL) throws {
-    let l = try library("zotero")
-    let start = Date()
+/// A small Zotero folder with the tables and columns the import reads, named as in Zotero 7.
+func makeZotero() throws -> URL {
+    let folder = work.appendingPathComponent("from Zotero")
+    for (key, name) in [("PDFA", "a.pdf"), ("PDFB", "b.pdf"), ("PDFC", "alone.pdf")] {
+        let at = folder.appendingPathComponent("storage/\(key)")
+        try fm.createDirectory(at: at, withIntermediateDirectories: true)
+        try fm.moveItem(at: try makePDF(name), to: at.appendingPathComponent(name))
+    }
+    var db: OpaquePointer?
+    defer { sqlite3_close(db) }
+    guard sqlite3_open(folder.appendingPathComponent("zotero.sqlite").path, &db) == SQLITE_OK, sqlite3_exec(db, """
+        CREATE TABLE libraries (libraryID, type); INSERT INTO libraries VALUES (1, 'user'), (2, 'group');
+        CREATE TABLE itemTypes (itemTypeID, typeName); INSERT INTO itemTypes VALUES (1, 'journalArticle'), (2, 'attachment'), (3, 'note'), (4, 'annotation');
+        CREATE TABLE items (itemID, itemTypeID, libraryID, key, dateAdded);
+        INSERT INTO items VALUES (1, 1, 1, 'AAAA', '2024-08-01 10:00:00'), (2, 1, 1, 'BBBB', '2024-08-02 10:00:00'), (3, 1, 1, 'BINNED', '2024-08-03 10:00:00'), (4, 1, 2, 'GROUP', '2024-08-04 10:00:00'),
+            (5, 2, 1, 'PDFA', ''), (6, 2, 1, 'PDFB', ''), (7, 2, 1, 'PDFC', '2024-08-05 10:00:00'), (8, 2, 1, 'LOST', ''), (9, 3, 1, 'NOTE', ''), (10, 3, 1, 'FREE', '2024-08-06 10:00:00'), (11, 4, 1, 'MARK', ''), (12, 4, 1, 'INK', '');
+        CREATE TABLE deletedItems (itemID); INSERT INTO deletedItems VALUES (3);
+        CREATE TABLE fieldsCombined (fieldID, fieldName); INSERT INTO fieldsCombined VALUES (1, 'title'), (2, 'date'), (3, 'extra'), (4, 'publicationTitle');
+        CREATE TABLE itemDataValues (valueID, value); INSERT INTO itemDataValues VALUES (1, 'Paper A'), (2, '2024-07-00 July 2024'), (3, 'arXiv:2407.01812 [cs]'), (4, 'Science Robotics'), (5, 'Paper B'), (6, 'Binned'), (7, 'Of a group');
+        CREATE TABLE itemData (itemID, fieldID, valueID); INSERT INTO itemData VALUES (1, 1, 1), (1, 2, 2), (1, 3, 3), (1, 4, 4), (2, 1, 5), (3, 1, 6), (4, 1, 7);
+        CREATE TABLE creators (creatorID, firstName, lastName); INSERT INTO creators VALUES (1, 'Ada', 'Lovelace'), (2, 'Jur', 'van den Berg');
+        CREATE TABLE itemCreators (itemID, creatorID, orderIndex); INSERT INTO itemCreators VALUES (1, 2, 1), (1, 1, 0);
+        CREATE TABLE tags (tagID, name); INSERT INTO tags VALUES (1, 'robots'); CREATE TABLE itemTags (itemID, tagID); INSERT INTO itemTags VALUES (1, 1);
+        CREATE TABLE collections (collectionID, collectionName, parentCollectionID); INSERT INTO collections VALUES (1, 'Robotics', NULL), (2, 'Pick/Place', 1), (3, 'Old', NULL);
+        CREATE TABLE deletedCollections (collectionID); INSERT INTO deletedCollections VALUES (3);
+        CREATE TABLE collectionItems (itemID, collectionID); INSERT INTO collectionItems VALUES (1, 2), (1, 3);
+        CREATE TABLE itemNotes (itemID, parentItemID, note); INSERT INTO itemNotes VALUES (9, 1, '<p>good &amp; short</p>'), (10, NULL, '<p>Free note</p>');
+        CREATE TABLE itemAttachments (itemID, parentItemID, linkMode, contentType, path);
+        INSERT INTO itemAttachments VALUES (5, 1, 0, 'application/pdf', 'storage:a.pdf'), (6, 2, 0, 'application/pdf', 'storage:b.pdf'), (7, NULL, 0, 'application/pdf', 'storage:alone.pdf'), (8, 2, 0, 'application/pdf', 'storage:lost.pdf');
+        CREATE TABLE itemAnnotations (itemID, parentItemID, type, text, comment, color, sortIndex, position);
+        INSERT INTO itemAnnotations VALUES (11, 5, 1, 'a', 'look', '#ff0000', '1', '{"pageIndex":0,"rects":[[10,10,60,30]]}'), (12, 5, 4, '', 'drawn', '#ff0000', '2', '{"pageIndex":0}');
+        """, nil, nil, nil) == SQLITE_OK else { throw Failure(String(cString: sqlite3_errmsg(db))) }
+    return folder
+}
+
+@MainActor func zotero() throws {
+    let folder = try makeZotero(), l = try library("zotero")
+    func contents() throws -> [String: String] { try Dictionary(uniqueKeysWithValues: fm.subpathsOfDirectory(atPath: folder.path).filter { $0.contains(".") }.map { ($0, try Layout.sha(folder.appendingPathComponent($0))) }) }
+    let before = try contents()
     let r = try importZotero(from: folder, into: l.root)
     try l.reload()
-    print("  \(r.items) items, \(r.pdfs) PDFs, \(r.annotations) annotations, \(r.problems.count) notices, \(String(format: "%.1f", Date().timeIntervalSince(start))) s")
-    for (text, n) in Dictionary(grouping: r.problems, by: { $0.components(separatedBy: "：")[0] }).mapValues(\.count) { print("  notice: \(text) x\(n)") }
-    expect(r.items > 0 && l.items.count == r.items && l.unreadable.isEmpty, "every imported entry reads back")
-    let files = l.items.values.flatMap(\.files)
-    expect(files.count == r.pdfs && files.allSatisfy { Layout.isPDF(l.url($0)) }, "every PDF is there")
+    expect(Set(l.items.keys) == ["AAAA", "BBBB", "PDFC", "FREE"] && r.items == 4 && l.unreadable.isEmpty, "own entries arrive, not deleted ones or those of a group")
+    let a = l.items["AAAA"]!
+    expect(a.title == "Paper A" && a.date == "2024-07" && a.arxiv == "2407.01812" && a.venue == "Science Robotics" && a.authors == "Lovelace, van den Berg" && a.tags == ["robots"], "with their fields")
+    expect(a.collections == ["Robotics/Pick∕Place"], "in their collections")
+    expect(a.notes == "good & short\n\n[批注] drawn" && l.items["FREE"]?.title == "Free note", "with notes, also about what a PDF cannot hold")
+    let mark = PDFDocument(url: l.url(a.files[0]))?.page(at: 0)?.annotations.first
+    expect(r.annotations == 1 && mark?.type == "Highlight" && mark?.contents == "look", "highlights are in the PDF")
+    expect(r.pdfs == 3 && l.items["PDFC"]?.title == "alone" && l.items["BBBB"]?.files.map(\.id) == ["PDFB"] && r.problems.contains { $0.hasPrefix("本机没有这个 PDF") }, "every PDF that is there is copied, a missing one is reported")
     let again = try importZotero(from: folder, into: l.root)
-    expect(again.items == 0 && again.skippedExisting == r.items, "importing again changes nothing")
-    let two = l.items.values.filter { !$0.files.isEmpty }.sorted { $0.id < $1.id }.prefix(2)
-    if two.count == 2 {
-        var (gone, bare) = (two[0], two[1])
-        try l.delete(gone)
-        gone = bare
-        try fm.removeItem(at: l.url(bare.files[0]))
-        (bare.files, bare.notes) = ([], "mine")
-        try l.save(bare)
-        let third = try importZotero(from: folder, into: l.root)
-        try l.reload()
-        expect(third.items == 0 && third.skippedDeleted == 1 && l.items[two[0].id] == nil, "a deleted entry does not come back")
-        expect(l.items[bare.id]!.files == gone.files && Layout.isPDF(l.url(gone.files[0])) && l.items[bare.id]!.notes.hasPrefix("mine"), "a missing PDF is filled in, edits stay")
-    }
-    let withArxiv = l.items.values.filter { !$0.arxiv.isEmpty }.count
-    print("  \(withArxiv) with arXiv id, \(l.items.values.filter { $0.title.isEmpty }.count) without title, \(Set(l.items.values.flatMap(\.collections)).count) collections in use")
+    expect(again.items == 0 && again.pdfs == 0 && again.skippedExisting == 4, "importing again changes nothing")
+
+    try l.delete(a)
+    var bare = l.items["BBBB"]!
+    try fm.removeItem(at: l.url(bare.files[0]))
+    (bare.files, bare.notes) = ([], "mine")
+    try l.save(bare)
+    let third = try importZotero(from: folder, into: l.root)
+    try l.reload()
+    expect(third.items == 0 && third.skippedDeleted == 1 && l.items["AAAA"] == nil, "a deleted entry does not come back")
+    expect(l.items["BBBB"]?.files.map(\.id) == ["PDFB"] && Layout.isPDF(l.url("files/PDFB.pdf")) && l.items["BBBB"]?.notes == "mine", "a missing PDF is filled in, edits stay")
+    expect(try contents() == before, "Zotero's own files are untouched")
 }
 
 /// The app's own edit field in a window off the screen.
@@ -465,6 +511,39 @@ func makePDF(_ text: String) throws -> URL {
 }
 
 /// Reads the user's own library, because Spotlight leaves temporary folders out.
+/// Exchanges a made-up old app for a made-up new one.
+func update() throws {
+    func tool(_ path: String, _ arguments: String...) throws { let p = Process(); (p.executableURL, p.arguments, p.standardOutput, p.standardError) = (URL(fileURLWithPath: path), arguments, FileHandle.nullDevice, FileHandle.nullDevice); try p.run(); p.waitUntilExit() }
+    func app(_ version: String, in folder: URL, id: String = "local.paperlite") throws -> URL {
+        let app = folder.appendingPathComponent("Sheaf.app"), program = app.appendingPathComponent("Contents/MacOS/Sheaf")
+        try fm.createDirectory(at: program.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try fm.copyItem(atPath: "/usr/bin/true", toPath: program.path)
+        try PropertyListSerialization.data(fromPropertyList: ["CFBundleIdentifier": id, "CFBundleShortVersionString": version, "CFBundleExecutable": "Sheaf"], format: .xml, options: 0).write(to: app.appendingPathComponent("Contents/Info.plist"))
+        try tool("/usr/bin/codesign", "-f", "-s", "-", app.path)
+        return app
+    }
+    func dmg(_ version: String, id: String = "local.paperlite") throws -> URL {
+        let folder = work.appendingPathComponent(newID()), out = work.appendingPathComponent("\(newID()).dmg")
+        _ = try app(version, in: folder, id: id)
+        try tool("/usr/bin/hdiutil", "create", "-quiet", "-srcfolder", folder.path, "-format", "UDZO", out.path)
+        return out
+    }
+    func release(_ version: String, _ sha: String, name: String = "Sheaf.dmg") throws -> Release {
+        try Release(Data(#"{"tag_name":"v\#(version)","assets":[{"name":"\#(name)","digest":"sha256:\#(sha)","browser_download_url":"https://example.invalid/a"}]}"#.utf8))
+    }
+    expect(try release("0.3.10", "").isNewer(than: "0.3.9") && !release("0.3.10", "").isNewer(than: "0.3.10") && !release("0.3.10", "").isNewer(than: "0.4"), "versions are compared as numbers")
+    expect((try? release("1", "", name: "notes.txt")) == nil, "a release without a disk image is refused")
+
+    let old = try app("1.0", in: work.appendingPathComponent("Installed"))
+    func installed() -> String? { NSDictionary(contentsOf: old.appendingPathComponent("Contents/Info.plist"))?["CFBundleShortVersionString"] as? String }
+    let good = try dmg("2.0"), other = try dmg("2.0", id: "some.other")
+    expect(try (try? release("2.0", String(repeating: "0", count: 64)).install(good, over: old)) == nil && installed() == "1.0", "a damaged download is not installed")
+    expect(try (try? release("2.0", Layout.sha(other)).install(other, over: old)) == nil && installed() == "1.0", "nor is another app")
+    try release("2.0", Layout.sha(good)).install(good, over: old)
+    expect(installed() == "2.0", "the new version takes the place of the old one")
+    expect(try fm.contentsOfDirectory(atPath: old.deletingLastPathComponent().path) == ["Sheaf.app"], "and leaves nothing beside it")
+}
+
 func fullText(_ folder: URL) throws {
     let files = try fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil).filter { $0.pathExtension == "pdf" }.sorted { $0.path < $1.path }.prefix(5)
     for file in files {
@@ -535,12 +614,13 @@ do {
     switch args.dropFirst().first {
     case "core": try core()
     case "webdav": try await webdav(args[2], args[3], args[4], URL(fileURLWithPath: args[5]))
-    case "zotero": try zotero(URL(fileURLWithPath: args[2]))
+    case "zotero": try zotero()
     case "typing": try typing()
+    case "update": try update()
     case "live": try await live()
     case "fulltext": try fullText(URL(fileURLWithPath: args[2]))
     case "published": try await published()
-    default: print("usage: Check core | webdav URL USER PASSWORD FOLDER | zotero FOLDER | typing | fulltext FOLDER | live | published"); failures = 1
+    default: print("usage: Check core | webdav URL USER PASSWORD FOLDER | zotero | typing | update | fulltext FOLDER | live | published"); failures = 1
     }
 } catch {
     if failures == 0, args.dropFirst().first == "live", error.localizedDescription == Search.busy {

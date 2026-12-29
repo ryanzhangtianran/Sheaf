@@ -21,7 +21,7 @@ private struct SyncState: Codable {
 }
 
 /// Compares each file with what both sides held after the last sync. Nothing is lost: a conflicting local copy goes to
-/// `conflicts/`, a file deleted elsewhere goes to the Trash, and an edit always beats a deletion, also for the PDFs of the edited entry.
+/// `conflicts/`, a file deleted elsewhere goes to the Trash, and an edit always beats a deletion, for an entry together with its PDFs.
 public func sync(_ library: Library, with dav: WebDAV, allowManyDeletions: Bool = false, progress: @escaping @MainActor (String) -> Void = { _ in }) async throws -> SyncReport {
     try await Syncer(library, dav).run(allowManyDeletions, progress)
 }
@@ -50,6 +50,8 @@ private actor Syncer {
     let library: Library, dav: WebDAV, stateURL: URL
     var state: SyncState
     var report = SyncReport()
+    /// PDFs changed since the last sync, by a highlight say. Their entries are not deleted, though nothing in those changed.
+    var edited: Set<String> = []
 
     init(_ library: Library, _ dav: WebDAV) {
         (self.library, self.dav, stateURL) = (library, dav, library.url("sync.json"))
@@ -144,6 +146,10 @@ private actor Syncer {
             throw ManyDeletions(local: trashing, remote: deleting)
         }
 
+        edited = Set(known.filter { path, last in
+            path.hasPrefix("files/") && (local[path].map { $0 != last.sha } ?? remote[path].map { !WebDAV.same($0, last.tag) } ?? false)
+        }.keys)
+
         defer { try? saveState() }
         let paths = Set(local.keys).union(remote.keys).union(known.keys).sorted()
         var done = 0
@@ -187,6 +193,18 @@ private actor Syncer {
         do { try await settle(path, mine, theirs) } catch let e as Refused { if e.code == 413 { report.tooLarge.append(path) } else { report.refused.append(path) } }
     }
 
+    func namesEditedPDF(_ path: String, in entry: URL) -> Bool {
+        path.hasPrefix("items/") && !edited.isEmpty && (try? Layout.decode(entry))?.files.contains { edited.contains("files/\($0.id).pdf") } == true
+    }
+
+    /// The entry is gone here, so only the server can say which PDFs it had.
+    func namesEditedPDFOnServer(_ path: String) async throws -> Bool {
+        guard path.hasPrefix("items/"), !edited.isEmpty else { return false }
+        let temp = try await dav.download(path)
+        defer { try? FileManager.default.removeItem(at: temp) }
+        return namesEditedPDF(path, in: temp)
+    }
+
     func settle(_ path: String, _ mine: String?, _ theirs: String?) async throws {
         try Task.checkCancellation()
         let last = state.entries[path]
@@ -194,11 +212,11 @@ private actor Syncer {
         case (nil, nil):
             state.entries[path] = nil
         case (let mine?, nil):
-            if mine == last?.sha, await !library.lists(path) {
+            if mine == last?.sha, await !library.lists(path), !namesEditedPDF(path, in: library.url(path)) {
                 if try await library.discard(path, expected: mine) { state.entries[path] = nil; report.movedToTrash += 1 } else { report.skipped += 1 }
             } else { try await push(path, replacing: nil) }
         case (nil, let theirs?):
-            if let last, WebDAV.same(theirs, last.tag), await !library.lists(path) {
+            if let last, WebDAV.same(theirs, last.tag), await !library.lists(path), try await !namesEditedPDFOnServer(path) {
                 if try await dav.delete(path, tag: theirs) { state.entries[path] = nil; report.deletedOnServer += 1 } else { report.skipped += 1 }
             } else { try await merge(path, nil, theirs) }
         case (let mine?, let theirs?):

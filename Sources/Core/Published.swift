@@ -9,8 +9,6 @@ public struct Publication: Codable, Hashable {
     /// Who says so.
     public var source: String
 
-    /// Earlier versions took the authors' word on arXiv for it.
-    public var isFromAuthors: Bool { source == "作者在 arXiv 的说明" }
     /// The publisher's record of the same event, which may be dated a year later. A journal version is another paper.
     func completed(from records: [Publication]) -> Publication {
         guard var p = records.first(where: { $0.short == short }) else { return self }
@@ -49,7 +47,7 @@ extension Item {
     public var outletLabel: String { outlet.name.isEmpty ? "" : "\(outlet.name) \(outlet.year)" }
     public var isPublished: Bool { published.map { !$0.doi.isEmpty } ?? false }
     /// Whether to look again by itself: never for a paper that is settled, or that is still only the name of a file.
-    public func isDue(lastChecked: Date?) -> Bool { published?.isFromAuthors == true || !isPublished && !isUnidentified && (lastChecked ?? .distantPast).timeIntervalSinceNow < -7 * 86400 }
+    public func isDue(lastChecked: Date?) -> Bool { !isPublished && !isUnidentified && (lastChecked ?? .distantPast).timeIntervalSinceNow < -7 * 86400 }
     /// arXiv gives every preprint a DOI too, which says nothing about publication.
     var publisherDOI: String? { doi.isEmpty || doi.lowercased().contains("arxiv") ? nil : doi }
 }
@@ -217,7 +215,7 @@ extension Search {
         var done: [String: Publication?] = [:], rest: [(Item, Publication?)] = []
         for item in items {
             if let p = doi[item.id].flatMap({ records[$0.lowercased()] }) { done[item.id] = p; continue }
-            let earlier = items.count > 1 && item.published?.isFromAuthors == false ? item.published : nil
+            let earlier = items.count > 1 ? item.published : nil
             rest.append((item, dblp[item.id].flatMap(publication(dblp:)) ?? earlier))
         }
         await settled(done)

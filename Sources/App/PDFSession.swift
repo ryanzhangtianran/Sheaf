@@ -86,6 +86,7 @@ final class PDFSession: ObservableObject {
         matches = []; matchedQuery = ""
         let doc = new.flatMap { PDFDocument(url: library.url($0)) }
         doc?.delegate = links
+        view.delegate = links
         if let doc { readPictures(of: doc) }
         view.document = doc
         if doc == nil { view = Self.makeView() }  // an empty view still holds the last pages it drew
@@ -107,11 +108,10 @@ final class PDFSession: ObservableObject {
     }
 
     private func returnToPage(_ file: PDFFile) {
-        let saved = UserDefaults.standard.object(forKey: "page.\(file.id)")
-        let at = saved as? [Double] ?? []
+        let at = UserDefaults.standard.array(forKey: "page.\(file.id)") as? [Double] ?? []
         if at.count == 4, at[3] > 0 { view.scaleFactor = at[3] } else { view.autoScales = true }
         view.layoutDocumentView()
-        guard let page = view.document?.page(at: at.first.map { Int($0) } ?? saved as? Int ?? 0) else { return }
+        guard let page = view.document?.page(at: Int(at.first ?? 0)) else { return }
         if at.count == 4 { view.go(to: PDFDestination(page: page, at: CGPoint(x: at[1], y: at[2]))) } else { view.go(to: page) }
     }
 
@@ -130,21 +130,18 @@ final class PDFSession: ObservableObject {
 
     func highlight() {
         let chosen = UserDefaults.standard.string(forKey: "highlightColor"), color = highlightColors.first { $0.id == chosen }?.color ?? .systemYellow, mark = UUID().uuidString
-        eachSelectedLine { page, bounds in
+        guard let lines = view.currentSelection?.selectionsByLine(), !lines.isEmpty else { return }
+        for line in lines { for page in line.pages {
+            let bounds = line.bounds(for: page)
             // A new one takes the place of those it covers, or they would add up to a darker colour.
             for a in page.annotations where a.type == "Highlight" && covers(a.bounds, bounds) && a.bounds.minX > bounds.minX - 1 && a.bounds.maxX < bounds.maxX + 1 { page.removeAnnotation(a) }
             let a = PDFAnnotation(bounds: bounds, forType: .highlight, withProperties: nil)
             a.color = color
             a.setValue(mark, forAnnotationKey: Self.mark)
             page.addAnnotation(a)
-        }
-        view.clearSelection()
-    }
-
-    func removeHighlight() {
-        eachSelectedLine { page, bounds in
-            for a in page.annotations where a.type == "Highlight" && covers(a.bounds, bounds) { page.removeAnnotation(a) }
-        }
+            view.annotationsChanged(on: page)
+        } }
+        changed()
         view.clearSelection()
     }
 
@@ -180,12 +177,6 @@ final class PDFSession: ObservableObject {
             drop(highlightLines(of: i, in: like.map(\.bounds)).map { like[$0] }, page)
         }
         view.clearSelection()
-        changed()
-    }
-
-    private func eachSelectedLine(_ body: (PDFPage, CGRect) -> Void) {
-        guard let lines = view.currentSelection?.selectionsByLine(), !lines.isEmpty else { return }
-        for line in lines { for page in line.pages { body(page, line.bounds(for: page)); view.annotationsChanged(on: page) } }
         changed()
     }
 
@@ -235,8 +226,13 @@ final class PDFSession: ObservableObject {
 }
 
 /// Gives links a look of their own, on screen only: without the coloured box of some papers, and with a light tint
-/// while pressed, where the system covers the words.
-final class LinkStyle: NSObject, PDFDocumentDelegate {
+/// while pressed, where the system covers the words. Papers come from anywhere, so only ordinary links are opened: others
+/// could mount a server or start another app.
+final class LinkStyle: NSObject, PDFDocumentDelegate, PDFViewDelegate {
+    func pdfViewWillClick(onLink sender: PDFView, with url: URL) {
+        if ["http", "https", "mailto"].contains(url.scheme?.lowercased()) { NSWorkspace.shared.open(url) }
+    }
+
     final class Link: PDFAnnotation {
         override func draw(with box: PDFDisplayBox, in context: CGContext) {
             guard isHighlighted else { return }
@@ -289,6 +285,7 @@ struct PDFPreview: NSViewRepresentable {
         let view = PDFSession.makeView(), doc = PDFDocument(url: file)
         if view.responds(to: Selector(("setDocumentAnalysisEnabled:"))) { view.setValue(false, forKey: "documentAnalysisEnabled") }  // see readPictures
         doc?.delegate = context.coordinator
+        view.delegate = context.coordinator
         view.document = doc
         return view
     }

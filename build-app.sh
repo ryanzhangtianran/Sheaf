@@ -5,7 +5,7 @@ cd "${0:A:h}"
 swift build -c release --product Sheaf
 app=Sheaf.app
 # Replacing a running app makes the keychain refuse it the saved password.
-if pgrep -qf "$PWD/(Sheaf|PaperLite).app/Contents/MacOS/"; then echo "请先退出 Sheaf（或旧名 PaperLite）再构建"; exit 1; fi
+if pgrep -qf "$PWD/Sheaf.app/Contents/MacOS/"; then echo "请先退出 Sheaf 再构建"; exit 1; fi
 rm -rf $app && mkdir -p $app/Contents/{MacOS,Resources}
 cp Resources/AppIcon.icns $app/Contents/Resources/
 cp "$(swift build -c release --show-bin-path)/Sheaf" $app/Contents/MacOS/
@@ -23,7 +23,7 @@ cat > $app/Contents/Info.plist <<'P'
 <key>CFBundleExecutable</key><string>Sheaf</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.3.14</string>
+<key>CFBundleShortVersionString</key><string>0.3.15</string>
 <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
 <key>LSMinimumSystemVersion</key><string>14.4</string>
 <key>NSHighResolutionCapable</key><true/>

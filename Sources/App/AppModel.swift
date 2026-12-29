@@ -56,8 +56,7 @@ final class AppModel: ObservableObject {
     private var forward: Set<AnyCancellable> = []
 
     init() {
-        let root = ProcessInfo.processInfo.environment["PAPERLITE_HOME"].map { URL(fileURLWithPath: $0) }
-            ?? Library.moved(from: .homeDirectory.appending(path: "PaperLite"), to: .applicationSupportDirectory.appending(path: "Sheaf"))  // up to 0.3.4 it was in the home folder
+        let root = ProcessInfo.processInfo.environment["PAPERLITE_HOME"].map { URL(fileURLWithPath: $0) } ?? .applicationSupportDirectory.appending(path: "Sheaf")
         do { library = try Library(root: root) } catch {
             NSAlert(error: error).runModal()
             exit(1)
@@ -109,18 +108,34 @@ final class AppModel: ObservableObject {
     /// What is not in the list is not selected: an export or a deletion would leave it out without a word.
     private func dropHidden() { if !selection.isEmpty { selection.formIntersection(rows.map(\.id)) } }
 
+    /// Collections made by hand, which may be empty. The others exist because an entry is in them.
+    // shortcut: an empty one is only known on this Mac, give them a file in the library if they should sync
+    @Published private var made = UserDefaults.standard.stringArray(forKey: "collections") ?? [] { didSet { UserDefaults.standard.set(made, forKey: "collections") } }
+
     /// Every collection and its parents, with the number of entries in it.
     var collectionCounts: [String: Int] {
-        var counts: [String: Int] = [:]
-        for item in library.items.values {
-            var paths = Set<String>()
-            for path in item.collections {
+        func withParents(_ paths: [String]) -> Set<String> {
+            Set(paths.flatMap { path in
                 let parts = path.components(separatedBy: "/")
-                for n in 1...parts.count { paths.insert(parts.prefix(n).joined(separator: "/")) }
-            }
-            for path in paths { counts[path, default: 0] += 1 }
+                return (1...parts.count).map { parts.prefix($0).joined(separator: "/") }
+            })
         }
+        var counts = Dictionary(uniqueKeysWithValues: withParents(made).map { ($0, 0) })
+        for item in library.items.values { for path in withParents(item.collections) { counts[path, default: 0] += 1 } }
         return counts
+    }
+
+    /// The list stays as it is, so that its entries can be dragged into the new collection.
+    func makeCollection(_ name: String, in parent: String) {
+        guard let name = collectionPaths(name).first else { return }
+        let path = parent.isEmpty ? name : "\(parent)/\(name)"
+        if !made.contains(path) { made.append(path) }
+    }
+
+    /// Only for one without entries.
+    func removeCollection(_ path: String) {
+        made.removeAll { $0 == path || $0.hasPrefix(path + "/") }
+        if case .collection(let shown) = place, collectionCounts[shown] == nil { place = .all }
     }
     var collections: [String] { collectionCounts.keys.sorted { $0.localizedStandardCompare($1) == .orderedAscending } }
 
@@ -355,6 +370,18 @@ final class AppModel: ObservableObject {
         }
     }
 
+    func install(_ new: Release) {
+        run("正在更新到 \(new.version)…") {
+            let app = Bundle.main.bundleURL
+            try await new.install(over: app)
+            guard self.pdf.saveOrGiveUp() else { return self.flash("新版已装好，下次打开时生效") }
+            let opener = Process()  // outlives this app and opens the new one once it has quit
+            (opener.executableURL, opener.arguments) = (URL(fileURLWithPath: "/bin/sh"), ["-c", "while kill -0 $0 2>/dev/null; do sleep 0.2; done; open \"$1\"", "\(ProcessInfo.processInfo.processIdentifier)", app.path])
+            try opener.run()
+            NSApp.terminate(nil)
+        }
+    }
+
     func syncNow(allowManyDeletions: Bool = false) {
         guard pdf.save() else { return }
         let d = UserDefaults.standard
@@ -380,8 +407,8 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// Several selected entries, or everything in the list.
-    var batch: [Item] { selection.count > 1 ? selected : rows }
+    /// The paper being read, else several selected entries, or everything in the list.
+    var batch: [Item] { tabs.first { $0.id == active }.flatMap { library.items[$0.item] }.map { [$0] } ?? (selection.count > 1 ? selected : rows) }
 
     /// One paper is looked up right away, a list in the background.
     func checkPublished(_ items: [Item]) {
@@ -401,7 +428,6 @@ final class AppModel: ObservableObject {
     private func keep(_ results: [String: Publication?], askedAgain: Bool = false) {
         for (id, found) in results {
             if let found { edit(id) { $0.found(found, askedAgain: askedAgain) } }
-            else if library.items[id]?.published?.isFromAuthors == true { edit(id) { $0.published = nil } }
         }
         checked.merge(results.mapValues { _ in Date() }) { $1 }
     }
