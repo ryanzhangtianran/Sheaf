@@ -18,7 +18,7 @@ final class PDFSession: ObservableObject {
     @Published private var matchIndex = 0
 
     /// Called when text has been selected by hand, and with nil when it no longer is.
-    var onSelection: (String?) -> Void = { _ in }
+    var onSelection: (PDFSelection?) -> Void = { _ in }
     var onScroll: () -> Void = {}
     private var selecting: Task<Void, Never>?, watching: [NSObjectProtocol] = [], finding = false
 
@@ -45,8 +45,8 @@ final class PDFSession: ObservableObject {
         selecting = Task { [weak self] in
             // It changes with every move of the mouse: wait until the button is up and nothing follows.
             repeat { try? await Task.sleep(for: .milliseconds(300)) } while !Task.isCancelled && NSEvent.pressedMouseButtons & 1 != 0
-            guard !Task.isCancelled, let self, let text = self.view.currentSelection?.string else { return }
-            self.onSelection(unwrapped(text))
+            guard !Task.isCancelled, let self, let selected = self.view.currentSelection else { return }
+            self.onSelection(selected)
         }
     }
 
@@ -118,9 +118,9 @@ final class PDFSession: ObservableObject {
     }
 
     /// The selected text, or the whole current page.
-    var textToTranslate: String {
-        let selected = view.currentSelection?.string ?? ""
-        return unwrapped(selected.isEmpty ? view.currentPage?.string ?? "" : selected)
+    var passageToTranslate: Passage? {
+        if let selected = view.currentSelection, selected.string?.isEmpty == false { return Passage(selected) }
+        return view.currentPage.flatMap { $0.selection(for: NSRange(location: 0, length: $0.numberOfCharacters)) }.map(Passage.init)
     }
 
     /// The selection as SwiftUI places it in the view, from the top. It may have been scrolled out of sight.

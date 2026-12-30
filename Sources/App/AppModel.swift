@@ -70,12 +70,13 @@ final class AppModel: ObservableObject {
             pdf.fileWasReplaced(path)
             if let self, let shown = self.active.flatMap({ id in self.tabs.first { $0.id == id }?.item }) ?? self.current?.id, path == "items/\(shown).json" { EditField.endEditing() }
         }
-        pdf.onSelection = { [weak self] text in
+        pdf.onSelection = { [weak self] selected in
             guard let self else { return }
-            guard let text, let at = self.pdf.selectionRect else { return self.translator.close() }
+            guard let selected, let at = self.pdf.selectionRect else { return self.translator.close() }
+            let text = selected.string ?? ""
             let translate = text.count <= 3000 && text.contains(where: \.isLetter) && UserDefaults.standard.object(forKey: "translateSelection") as? Bool ?? true
             self.translator.selected = true
-            self.translator.start(translate ? text : "", at: at)
+            self.translator.start(translate ? Passage(selected) : nil, at: at)
         }
         pdf.onScroll = { [weak self] in if let self, self.translator.anchor != nil, let at = self.pdf.selectionRect { self.translator.anchor = at } }
         pdf.onError = { [weak self] in self?.message = $0.localizedDescription }
@@ -160,10 +161,9 @@ final class AppModel: ObservableObject {
 
     /// The selected text, or the whole page.
     func translatePDF() {
-        let text = pdf.textToTranslate
-        guard !text.isEmpty else { return flash("这里没有可翻译的文字") }
+        guard let passage = pdf.passageToTranslate, passage.hasWords else { return flash("这里没有可翻译的文字") }
         translator.selected = pdf.selectionRect != nil
-        translator.start(text, at: pdf.selectionRect ?? CGRect(x: pdf.view.bounds.midX, y: 4, width: 0, height: 0))
+        translator.start(passage, at: pdf.selectionRect ?? CGRect(x: pdf.view.bounds.midX, y: 4, width: 0, height: 0))
     }
 
     private static let busy = "等它完成后再试"

@@ -4,9 +4,9 @@ import SwiftUI
 /// The card at the selected text: highlighting, and a translation. Separate from AppModel, so that nothing else is redrawn for it.
 @MainActor
 final class Translator: ObservableObject {
-    /// "" when nothing is to be translated.
-    @Published private(set) var text = ""
-    @Published private(set) var result: Translated?
+    /// nil when nothing is to be translated.
+    @Published private(set) var passage: Passage?
+    @Published private(set) var result: Result?
     @Published private(set) var problem: String?
     /// What the card points at, measured from the top left of the PDF. nil: no card.
     @Published var anchor: CGRect?
@@ -26,27 +26,70 @@ final class Translator: ObservableObject {
         return .chat(address: d.string(forKey: "chatAddress") ?? "", model: d.string(forKey: "chatModel") ?? "", key: key ?? "")
     }
 
-    func start(_ text: String, at rect: CGRect) {
+    struct Result {
+        /// With the formulas as pictures, and as PDFKit reads them.
+        let shown: Text, plain: String
+        let source: String
+    }
+
+    func start(_ passage: Passage?, at rect: CGRect) {
         task?.cancel()
-        (self.text, result, problem, anchor) = (text, nil, nil, rect)
-        guard !text.isEmpty else { return }
+        let passage = passage?.hasWords == true ? passage : nil
+        (self.passage, result, problem, anchor) = (passage, nil, nil, rect)
+        guard let passage else { return }
         task = Task {
             do {
-                let service = try Self.service(), id = "\(service) \(text)"
-                let found: Translated
-                if let old = Self.known[id] { found = old } else { found = try await translate(text, with: service) }
-                guard !Task.isCancelled else { return }
-                if Self.known.count > 300 { Self.known = [:] }
-                Self.known[id] = found
-                result = found
+                let service = try Self.service()
+                var found = try await Self.translated(passage.marked, with: service), parts = passage.parts(of: found.text)
+                if parts == nil {  // the service has dropped a formula
+                    found = try await Self.translated(passage.plain, with: service)
+                    parts = [.text(found.text)]
+                }
+                guard !Task.isCancelled, let parts else { return }
+                result = Self.compose(parts, passage, source: found.source)
             } catch { if !Task.isCancelled { problem = error.localizedDescription } }
         }
     }
 
+    private static func translated(_ text: String, with service: TranslationService) async throws -> Translated {
+        let id = "\(service) \(text)"
+        if let old = known[id] { return old }
+        let found = try await translate(text, with: service)
+        if known.count > 300 { known = [:] }
+        known[id] = found
+        return found
+    }
+
+    private static func compose(_ parts: [Passage.Part], _ passage: Passage, source: String) -> Result {
+        let pictures = passage.formulas.isEmpty ? [] : passage.pictures(limit: 360)
+        var shown = Text(verbatim: ""), plain = "", afterBlock = false
+        for part in parts {
+            switch part {
+            case var .text(s):
+                if afterBlock {  // the full stop and the number of an equation stay on its line
+                    let end = s.range(of: "^\\s*[,.，。;；]?\\s*([(（]\\d+[)）])?\\s*[,.，。;；]?\\s*", options: .regularExpression)?.upperBound ?? s.startIndex
+                    let rest = s[end...]
+                    s = "  " + s[..<end].filter { !$0.isWhitespace } + (rest.isEmpty ? "" : "\n" + rest)
+                }
+                shown = shown + Text(verbatim: s)
+                plain += s
+                afterBlock = false
+            case let .formula(i):
+                let f = passage.formulas[i]
+                if f.block, !plain.isEmpty, !plain.hasSuffix("\n") { shown = shown + Text(verbatim: "\n"); plain += "\n" }
+                shown = shown + (pictures[i].map { Text(Image(nsImage: $0.image)).baselineOffset(-$0.drop) } ?? Text(verbatim: f.text))
+                plain += f.text
+                afterBlock = f.block
+            }
+        }
+        return Result(shown: shown, plain: plain, source: source)
+    }
+
+    /// Lets go of the pictures too.
     func close() {
         guard anchor != nil else { return }
         task?.cancel()
-        anchor = nil
+        (anchor, result, passage) = (nil, nil, nil)
     }
 }
 
@@ -58,22 +101,22 @@ struct SelectionContent: View {
         VStack(alignment: .leading, spacing: 10) {
             if let result = translator.result {
                 AsHighAsNeeded(limit: 300) {
-                    ScrollView { Text(result.text).lineSpacing(4).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }.scrollBounceBehavior(.basedOnSize)
+                    ScrollView { result.shown.font(.custom("SheafMaple-Regular", size: 12)).lineSpacing(4).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }.scrollBounceBehavior(.basedOnSize)
                 }
             } else if let problem = translator.problem {
                 Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(.secondary)
             }
             HStack(spacing: 12) {
-                if !translator.text.isEmpty {
+                if translator.passage != nil {
                     if let result = translator.result { Text(result.source).font(.caption).foregroundStyle(.tertiary) }
-                    else if translator.problem != nil { Button("重试") { if let at = translator.anchor { translator.start(translator.text, at: at) } }.buttonStyle(.bordered).controlSize(.small) }
+                    else if translator.problem != nil { Button("重试") { if let at = translator.anchor { translator.start(translator.passage, at: at) } }.buttonStyle(.bordered).controlSize(.small) }
                     else { ProgressView().controlSize(.small); Text("正在翻译…").foregroundStyle(.secondary) }
                     Spacer()
                 }
                 if let result = translator.result {
                     Button("复制译文", systemImage: "doc.on.doc") {
                         NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(result.text, forType: .string)
+                        NSPasteboard.general.setString(result.plain, forType: .string)
                     }.help("复制译文")
                 }
                 if translator.selected { Button("高亮", systemImage: "highlighter") { pdf.highlight() }.help("高亮所选文字（⇧⌘H）") }
@@ -105,8 +148,8 @@ struct SelectionCard: View {
                 let width = min(400, space.size.width - 24), below = space.size.height - at.maxY > min(260, at.minY)
                 let inside = max(space.size.height - at.maxY, at.minY) < 70 && at.maxY > 0 && at.minY < space.size.height  // the selection fills the view
                 SelectionContent(translator: translator, pdf: pdf)
-                    .padding(translator.text.isEmpty ? 8 : 16)
-                    .frame(width: translator.text.isEmpty ? nil : width)
+                    .padding(translator.passage == nil ? 8 : 16)
+                    .frame(width: translator.passage == nil ? nil : width)
                     .background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 14))
                     .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(.quaternary) }
                     .shadow(color: .black.opacity(0.18), radius: 16, y: 6)

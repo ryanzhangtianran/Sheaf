@@ -23,6 +23,21 @@ let work = fm.temporaryDirectory.appendingPathComponent("paperlite-check-\(newID
     return l
 }
 
+/// One line with a formula, "A sample zₜ = 1 is e.g. fine.", in the font LaTeX has for them.
+func makeFormula() -> PDFDocument {
+    let widths = Array(repeating: "500", count: 95).joined(separator: " ")
+    let draw = "BT /T 10 Tf 20 100 Td (A sample ) Tj /M 10 Tf (z) Tj /M 7 Tf -1.5 Ts (t) Tj 0 Ts /T 10 Tf [( = 1 is e.g.) -500 (fine.)] TJ ET"
+    func font(_ name: String) -> String { "<</Type/Font/Subtype/Type1/BaseFont/\(name)/Encoding/WinAnsiEncoding/FirstChar 32/LastChar 126/Widths[\(widths)]/FontDescriptor<</Type/FontDescriptor/FontName/\(name)/Flags 32/FontBBox[0 -200 500 700]/ItalicAngle 0/Ascent 700/Descent -200/CapHeight 700/StemV 80>>>>" }
+    let objects = ["<</Type/Catalog/Pages 2 0 R>>", "<</Type/Pages/Kids[3 0 R]/Count 1>>",
+                   "<</Type/Page/Parent 2 0 R/MediaBox[0 0 300 200]/Contents 4 0 R/Resources<</Font<</T \(font("Times-Roman"))/M \(font("CMMI10"))>>>>>>",
+                   "<</Length \(draw.count)>>stream\n\(draw)\nendstream"]
+    var out = "%PDF-1.4\n", at: [Int] = []
+    for (i, object) in objects.enumerated() { at.append(out.count); out += "\(i + 1) 0 obj\n\(object)\nendobj\n" }
+    let xref = out.count
+    out += "xref\n0 5\n0000000000 65535 f \n" + at.map { String(format: "%010d 00000 n \n", $0) }.joined() + "trailer<</Size 5/Root 1 0 R>>\nstartxref\n\(xref)\n%%EOF"
+    return PDFDocument(data: Data(out.utf8))!
+}
+
 func makePDF(_ text: String) throws -> URL {
     let url = work.appendingPathComponent("\(newID()).pdf")
     var box = CGRect(x: 0, y: 0, width: 300, height: 200)
@@ -111,6 +126,12 @@ func makePDF(_ text: String) throws -> URL {
     let cut = pieces(long)
     expect(cut.count > 1 && cut.allSatisfy { $0.utf8.count <= 4800 && $0.hasSuffix(".") } && cut.joined(separator: " ") + " " == long, "long text is cut between sentences and nothing is lost")
     expect(pieces(String(repeating: "x", count: 9000), limit: 480).joined().count == 9000 && pieces("π₀ is a model.", limit: 480) == ["π₀ is a model."], "text without sentences is not lost either")
+    let formula = makeFormula(), all = Passage(formula.page(at: 0)!.selection(for: NSRange(location: 0, length: formula.page(at: 0)!.numberOfCharacters))!)
+    expect(all.marked == "A sample {v1} is e.g. fine." && all.formulas.map(\.text) == ["zt = 1"], "a formula is taken out of the text, with what belongs to it: \(all.marked) \(all.formulas.map(\.text))")
+    let picture = all.pictures(size: 10, limit: 360).first??.image.size ?? .zero
+    expect((20...35).contains(picture.width) && (5...12).contains(picture.height), "and cut out of the page: \(picture)")
+    func kinds(_ s: String) -> [String]? { all.parts(of: s)?.map { switch $0 { case let .text(t): t; case let .formula(i): "#\(i)" } } }
+    expect(kinds("样本｛V1｝很好。") == ["样本 ", "#0", " 很好。"] && kinds("（{v1}）， {v1} ，") == ["（", "#0", "），", "#0", "，"] && kinds("{v1}") == ["", "#0", ""] && kinds("样本很好。") == nil && kinds("{v1}{v2}") == nil, "it goes back into the translation, with spaces around it, unless the service lost it")
     expect(String(decoding: try request("R&D + 5% = π", chinese: false, to: .google).httpBody!, as: UTF8.self) == "q=R%26D%20%2B%205%25%20%3D%20%CF%80", "special characters survive the request")
     expect(try parse(Data(#"[[["甲。","A. ",null],["乙。","B."],[null,null,"jia"]],null,"en"]"#.utf8), from: .google) == "甲。乙。", "Google's sentences are joined")
     expect(try parse(Data(#"{"translation":"甲","base_resp":{}}"#.utf8), from: .volcano) == "甲" && parse(Data(#"[{"translations":[{"text":"乙"}]}]"#.utf8), from: .bing) == "乙", "Volcano and Bing replies are read")
