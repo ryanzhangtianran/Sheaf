@@ -18,6 +18,8 @@ final class AppModel: ObservableObject {
     var previous: String?
     var closed: [(ReaderTab, Int)] = []
     var hoveredTab: String?
+    @Published var held: HeldTabs?
+    var tabRoom: CGFloat = 0
     @Published var filter = "" { didSet { sorted = nil; searchPDFs(); dropHidden() } }
     /// Whether the filter also looks at the text of the PDFs, and the PDFs it found there.
     @Published var inPDFs = UserDefaults.standard.bool(forKey: "searchPDFs") { didSet { UserDefaults.standard.set(inPDFs, forKey: "searchPDFs"); searchPDFs() } }

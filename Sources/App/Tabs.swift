@@ -7,6 +7,15 @@ struct ReaderTab: Codable, Identifiable, Equatable {
     var id: String { file }
 }
 
+/// The tab bar as it stays after a close with the mouse, until the mouse leaves it: further clicks on the same spot close further tabs.
+struct HeldTabs {
+    var row: TabRow, count = 0
+    /// Whether the bar lies as in the library.
+    let inLibrary: Bool
+    /// The tab that has moved under the mouse, which only notices once it is moved.
+    var under: String?
+}
+
 extension AppModel {
     /// Opens the PDF in a tab, or goes to the tab that already shows it.
     func open(_ item: Item, _ file: PDFFile? = nil) {
@@ -41,6 +50,20 @@ extension AppModel {
         }
         closed.append((tabs.remove(at: i), i))
         if previous == id { previous = nil }
+    }
+
+    /// Not once tabs have come or gone in another way.
+    var heldTabs: HeldTabs? { held?.count == tabs.count ? held : nil }
+
+    func closeWithMouse(_ id: String) {
+        guard let i = tabs.firstIndex(where: { $0.id == id }) else { return }
+        let count = tabs.count
+        var now = heldTabs ?? HeldTabs(row: TabRow(count: count, room: tabRoom), inLibrary: active == nil)
+        close(id)
+        guard tabs.count < count else { return }
+        now.row.close(i, of: count)
+        (now.count, now.under) = (tabs.count, (tabs.dropFirst(i).first ?? tabs.last)?.id)
+        (held, hoveredTab) = (tabs.isEmpty ? nil : now, now.under)
     }
 
     func closeOthers(_ id: String) {
@@ -103,6 +126,7 @@ struct TabBar: View {
     @ObservedObject var sheet: SheetEdge
 
     var body: some View {
+        let inLibrary = m.heldTabs?.inLibrary ?? (m.active == nil)
         HStack(spacing: 8) {
             if m.tabs.isEmpty { Spacer() } else { NoWindowDrag { TabStrip().environmentObject(m) } }
             if let text = m.finding { running(text, stop: m.stopSearch) }
@@ -114,8 +138,8 @@ struct TabBar: View {
         }
         .frame(height: TabBar.height).frame(height: TabBar.row)
         // In line with the sheet of the library, in front of a PDF next to the window's buttons.
-        .padding(.leading, m.active == nil ? max(94, sheet.x) : 94).padding(.trailing, 10)
-        .animation(.easeOut(duration: 0.2), value: m.active == nil)
+        .padding(.leading, inLibrary ? max(94, sheet.x) : 94).padding(.trailing, 10)
+        .animation(.easeOut(duration: 0.2), value: inLibrary)
         .background(SidebarShade())  // or the sidebar's edge shows through the glass
     }
 
@@ -172,34 +196,40 @@ final class TabDrag: ObservableObject {
 struct TabStrip: View {
     @EnvironmentObject var m: AppModel
     @StateObject private var drag = TabDrag()
-    private let library: CGFloat = 40, gap: CGFloat = 2, inset: CGFloat = 4
+    private let library: CGFloat = 40, gap = TabRow.gap, inset: CGFloat = 4
 
     var body: some View {
         GeometryReader { g in
-            let room = g.size.width - library - gap - 2 * inset, count = CGFloat(m.tabs.count)
-            let width = min(220, max(120, room / max(1, count) - gap))
+            let room = g.size.width - library - gap - 2 * inset, row = m.heldTabs?.row ?? TabRow(count: m.tabs.count, room: room), width = row.width
             HStack(spacing: gap) {
                 TabLabel(title: "文献库", icon: "books.vertical", iconOnly: true, on: m.active == nil, select: { m.select(nil) }).frame(width: library).help("回到文献库（⌘1）")
                 ScrollViewReader { scroll in
                     ScrollView(.horizontal) {
                         HStack(spacing: gap) {
                             ForEach(Array(m.tabs.enumerated()), id: \.element.id) { i, tab in
-                                TabLabel(title: m.title(tab), icon: "doc.text", on: m.active == tab.id, select: { m.select(tab.id) }, close: { m.close(tab.id) })
+                                TabLabel(title: m.title(tab), icon: "doc.text", on: m.active == tab.id, under: m.heldTabs?.under == tab.id, select: { m.select(tab.id) }, close: { m.closeWithMouse(tab.id) })
                                     .frame(width: width).help(m.title(tab)).id(tab.id)
-                                    .onHover { m.hoveredTab = $0 ? tab.id : m.hoveredTab == tab.id ? nil : m.hoveredTab }
+                                    .onHover {
+                                        m.hoveredTab = $0 ? tab.id : m.hoveredTab == tab.id ? nil : m.hoveredTab
+                                        if $0, m.held?.under != nil { m.held?.under = nil }
+                                    }
                                     .contextMenu { menu(tab, i) }
                                     .offset(x: drag.id == tab.id ? drag.offset : 0).zIndex(drag.id == tab.id ? 1 : 0)
                                     .simultaneousGesture(reorder(tab, i, width + gap))
                             }
-                        }
+                        }.frame(minWidth: row.total, alignment: .leading)
                     }
                     .scrollIndicators(.never)
-                    .onChange(of: m.active) { if let id = m.active { scroll.scrollTo(id) } }
+                    .onChange(of: m.heldTabs == nil ? m.active : nil) { if let id = $1 { scroll.scrollTo(id) } }
                 }
-                .frame(width: max(0, min(room, count * (width + gap)))).clipShape(RoundedRectangle(cornerRadius: 10))
+                .frame(width: max(0, min(room, row.total))).clipShape(RoundedRectangle(cornerRadius: 10))
             }
             .padding(inset).glass(RoundedRectangle(cornerRadius: 14))  // round like the sheet below, and the tabs inside by as much less as they are inset
-            .onHover { over in NSApp.windows.first { $0.identifier?.rawValue == "main" }?.isMovable = !over }  // a drag here sorts tabs
+            .onHover { over in
+                NSApp.windows.first { $0.identifier?.rawValue == "main" }?.isMovable = !over  // a drag here sorts tabs
+                if !over, m.held != nil { withAnimation(.easeOut(duration: 0.2)) { m.held = nil } }
+            }
+            .onChange(of: room, initial: true) { m.tabRoom = room }
             .onDisappear { NSApp.windows.first { $0.identifier?.rawValue == "main" }?.isMovable = true }
         }
     }
@@ -233,24 +263,26 @@ struct TabLabel: View {
     let title: String, icon: String
     var iconOnly = false
     let on: Bool
+    var under = false
     let select: () -> Void
     var close: (() -> Void)?
     @StateObject private var hover = Hover()
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
+        let hovered = hover.on || under
         HStack(spacing: 5) {
             Image(systemName: icon).imageScale(iconOnly ? .medium : .small).foregroundStyle(iconOnly && on ? .primary : .secondary)
             if !iconOnly {
                 typeset(title).font(.callout).lineLimit(1)
                 Spacer(minLength: 0)
             }
-            if let close, on || hover.on {
+            if let close, on || hovered {
                 Button("关闭标签页", systemImage: "xmark", action: close).labelStyle(.iconOnly).buttonStyle(.plain).imageScale(.small).foregroundStyle(.secondary)
             }
         }
         .padding(.horizontal, iconOnly ? 0 : 12).frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background { RoundedRectangle(cornerRadius: 10).fill(on ? .white.opacity(scheme == .dark ? 0.18 : 1) : .primary.opacity(hover.on ? 0.06 : 0)).shadow(color: .black.opacity(on ? 0.12 : 0), radius: 2, y: 0.5) }
+        .background { RoundedRectangle(cornerRadius: 10).fill(on ? .white.opacity(scheme == .dark ? 0.18 : 1) : .primary.opacity(hovered ? 0.06 : 0)).shadow(color: .black.opacity(on ? 0.12 : 0), radius: 2, y: 0.5) }
         .contentShape(Rectangle())
         .onTapGesture(perform: select)
         .onHover { hover.on = $0 }

@@ -54,7 +54,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
             guard let m = self?.model, event.window?.identifier?.rawValue == "main" else { return event }
             if event.type == .otherMouseUp {
                 guard event.buttonNumber == 2, let id = m.hoveredTab else { return event }
-                m.close(id)
+                m.closeWithMouse(id)
                 return nil
             }
             guard event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command, let key = event.charactersIgnoringModifiers else { return event }

@@ -217,6 +217,14 @@ func makePDF(_ text: String) throws -> URL {
     let read = try? Layout.decode(stored)
     expect(read?.notes == "N" && read?.files.count == 1 && read?.published?.venue == "W" && read?.dismissed?.venue == "V", "an entry stored by an earlier version can be read")
 
+    for room in [500, 900] as [CGFloat] {  // with tabs of the least width, that do not all fit, and wider ones
+        var row = TabRow(count: 6, room: room)
+        func cross(_ i: Int) -> CGFloat { CGFloat(i + 1) * (row.width + TabRow.gap) }
+        let third = cross(3), total = row.total
+        row.close(3, of: 6); let next = cross(3)
+        row.close(3, of: 5); row.close(3, of: 4)
+        expect(next == third && abs(cross(2) - third) < 0.01 && row.total == total, "the close button stays under the mouse, also past the last tab")
+    }
     expect(collectionPaths("/A; B / C/; /;D") == ["A", "B/C", "D"], "a slash too many makes no nameless collection")
 
     let l = try library("core")
