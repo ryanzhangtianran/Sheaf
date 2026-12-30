@@ -5,6 +5,8 @@ on:
     branches: [main]
     tags: ["v*"]
 
+concurrency: ${{ github.sha }}  # a release pushes main and its tag at once: one after the other, runners are scarce
+
 permissions:
   contents: write  # to publish the release
 
