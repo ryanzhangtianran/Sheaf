@@ -601,6 +601,11 @@ func update() throws {
     expect(try release("0.3.10", "").isNewer(than: "0.3.9") && !release("0.3.10", "").isNewer(than: "0.3.10") && !release("0.3.10", "").isNewer(than: "0.4"), "versions are compared as numbers")
     expect((try? release("1", "", name: "notes.txt")) == nil, "a release without a disk image is refused")
 
+    var tries = 0
+    try patiently(pause: 0) { tries += 1; if tries < 4 { throw Failure("busy") } }
+    expect(tries == 4, "a step refused for a moment is tried again")
+    expect((try? patiently(pause: 0) { tries += 1; throw Failure("broken") }) == nil && tries == 8, "but not for ever")
+
     let old = try app("1.0", in: work.appendingPathComponent("Installed"))
     func installed() -> String? { NSDictionary(contentsOf: old.appendingPathComponent("Contents/Info.plist"))?["CFBundleShortVersionString"] as? String }
     let good = try dmg("2.0"), other = try dmg("2.0", id: "some.other")

@@ -45,7 +45,8 @@ public struct Release: Sendable {
         let new = folder.appendingPathComponent("Sheaf.app")
         try files.createDirectory(at: mount, withIntermediateDirectories: true)
         defer { try? files.removeItem(at: mount) }
-        try run("/usr/bin/hdiutil", "attach", "-nobrowse", "-readonly", "-mountpoint", mount.path, dmg.path)
+        // A busy system refuses this now and then: "Resource temporarily unavailable".
+        try patiently { try run("/usr/bin/hdiutil", "attach", "-nobrowse", "-readonly", "-mountpoint", mount.path, dmg.path) }
         do { defer { try? run("/usr/bin/hdiutil", "detach", "-force", mount.path) }; try files.copyItem(at: mount.appendingPathComponent("Sheaf.app"), to: new) }
         func info(_ app: URL, _ key: String) -> String? { NSDictionary(contentsOf: app.appendingPathComponent("Contents/Info.plist"))?[key] as? String }
         guard info(new, "CFBundleShortVersionString") == version, info(new, "CFBundleIdentifier") == "local.paperlite" else { throw Failure("安装包里不是 Sheaf \(version)，没有安装") }
@@ -63,6 +64,14 @@ private func signer(of app: URL) -> String? {
           SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess,
           let own = ((info as? [CFString: Any])?[kSecCodeInfoCertificates] as? [SecCertificate])?.first else { return nil }
     return Insecure.SHA1.hash(data: SecCertificateCopyData(own) as Data).map { String(format: "%02X", $0) }.joined()
+}
+
+/// Tries up to four times, waiting longer each time. Blocks its thread.
+func patiently(pause: TimeInterval = 1, _ action: () throws -> Void) throws {
+    for tried in 1...3 {
+        do { return try action() } catch { Thread.sleep(forTimeInterval: pause * Double(tried)) }
+    }
+    try action()
 }
 
 private func run(_ tool: String, _ arguments: String...) throws {
