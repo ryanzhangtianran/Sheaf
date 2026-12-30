@@ -30,7 +30,7 @@ Mac 原生的轻量文献管理器：SwiftUI + PDFKit，没有浏览器内核，
 安装包由 GitHub Actions 构建：推送到 main 会跑测试并打包，在那次运行的页面下载；推送 `v` 开头的标签会再发布成 Release。发新版时先改 `build-app.sh` 里的版本号并提交，再打标签，标签的说明就是发布说明：
 
 ```bash
-git tag -a v0.3.19 && git push origin main v0.3.19
+git tag -a v0.3.20 && git push origin main v0.3.20
 ```
 
 文献库在 `~/Library/Application Support/Sheaf`。应用原来叫 PaperLite，设置和服务器上的文件夹仍沿用旧名。文献库可以用环境变量 `PAPERLITE_HOME` 改位置。

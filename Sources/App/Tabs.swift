@@ -12,6 +12,8 @@ struct HeldTabs {
     var row: TabRow, count = 0
     /// Whether the bar lies as in the library.
     let inLibrary: Bool
+    /// How much of the row is scrolled out of sight to the left. It stays there, or the tabs would move to the right.
+    var scrolled: CGFloat = 0
     /// The tab that has moved under the mouse, which only notices once it is moved.
     var under: String?
 }
@@ -62,7 +64,7 @@ extension AppModel {
         close(id)
         guard tabs.count < count else { return }
         now.row.close(i, of: count)
-        (now.count, now.under) = (tabs.count, (tabs.dropFirst(i).first ?? tabs.last)?.id)
+        (now.count, now.scrolled, now.under) = (tabs.count, tabsScrolled, (tabs.dropFirst(i).first ?? tabs.last)?.id)
         (held, hoveredTab) = (tabs.isEmpty ? nil : now, now.under)
     }
 
@@ -201,6 +203,7 @@ struct TabStrip: View {
     var body: some View {
         GeometryReader { g in
             let room = g.size.width - library - gap - 2 * inset, row = m.heldTabs?.row ?? TabRow(count: m.tabs.count, room: room), width = row.width
+            let total = row.total(m.tabs.count), scrolled = m.heldTabs?.scrolled ?? 0
             HStack(spacing: gap) {
                 TabLabel(title: "文献库", icon: "books.vertical", iconOnly: true, on: m.active == nil, select: { m.select(nil) }).frame(width: library).help("回到文献库（⌘1）")
                 ScrollViewReader { scroll in
@@ -217,12 +220,13 @@ struct TabStrip: View {
                                     .offset(x: drag.id == tab.id ? drag.offset : 0).zIndex(drag.id == tab.id ? 1 : 0)
                                     .simultaneousGesture(reorder(tab, i, width + gap))
                             }
-                        }.frame(minWidth: row.total, alignment: .leading)
+                        }.frame(minWidth: scrolled > 0 ? scrolled + room : total, alignment: .leading)  // a shorter row would scroll back at once
+                        .background(GeometryReader { row in Color.clear.onChange(of: row.frame(in: .named("tabs")).minX, initial: true) { m.tabsScrolled = max(0, -$1) } })
                     }
-                    .scrollIndicators(.never)
+                    .scrollIndicators(.never).coordinateSpace(name: "tabs")
                     .onChange(of: m.heldTabs == nil ? m.active : nil) { if let id = $1 { scroll.scrollTo(id) } }
                 }
-                .frame(width: max(0, min(room, row.total))).clipShape(RoundedRectangle(cornerRadius: 10))
+                .frame(width: max(0, min(room, total - scrolled))).clipShape(RoundedRectangle(cornerRadius: 10))
             }
             .padding(inset).glass(RoundedRectangle(cornerRadius: 14))  // round like the sheet below, and the tabs inside by as much less as they are inset
             .onHover { over in
