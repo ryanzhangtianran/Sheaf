@@ -11,6 +11,9 @@ struct Glyph {
     var head: CGFloat { baseline + size * (hangs ? 0.05 : 0.75) }
 }
 
+/// Files from anywhere can name places so far off that they fit in no whole number, which would end the app.
+func isOnPaper(_ x: CGFloat) -> Bool { abs(x) < 100_000 }
+
 /// Follows the drawing of a page as far as text goes.
 // shortcut: only simple fonts, and not inside forms, that is what LaTeX makes; formulas from Word would need the widths of composite fonts
 final class GlyphReader {
@@ -56,7 +59,8 @@ final class GlyphReader {
         for i in 0..<CGPDFStringGetLength(string) {
             let code = Int(bytes[i]), w = now.font.widths.indices.contains(code - now.font.first) ? now.font.widths[code - now.font.first] : 0
             let place = at.concatenating(now.ctm), start = CGPoint(x: 0, y: now.rise).applying(place)
-            glyphs.append(Glyph(x: start.x, baseline: start.y, width: w * now.size * now.stretch * place.a, size: abs(now.size * place.d), math: now.font.math, italic: now.font.italic, hangs: now.font.hangs))
+            let g = Glyph(x: start.x, baseline: start.y, width: w * now.size * now.stretch * place.a, size: abs(now.size * place.d), math: now.font.math, italic: now.font.italic, hangs: now.font.hangs)
+            if g.size > 0, [g.x, g.baseline, g.width, g.size].allSatisfy(isOnPaper) { glyphs.append(g) }
             move((w * now.size + now.chars + (code == 32 ? now.words : 0)) * now.stretch)
         }
     }

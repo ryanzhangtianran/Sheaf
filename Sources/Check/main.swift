@@ -24,9 +24,9 @@ let work = fm.temporaryDirectory.appendingPathComponent("paperlite-check-\(newID
 }
 
 /// One line with a formula, "A sample zₜ = 1 is e.g. fine.", in the font LaTeX has for them.
-func makeFormula() -> PDFDocument {
+func makeFormula(and more: String = "") -> PDFDocument {
     let widths = Array(repeating: "500", count: 95).joined(separator: " ")
-    let draw = "BT /T 10 Tf 20 100 Td (A sample ) Tj /M 10 Tf (z) Tj /M 7 Tf -1.5 Ts (t) Tj 0 Ts /T 10 Tf [( = 1 is e.g.) -500 (fine.)] TJ ET"
+    let draw = "BT /T 10 Tf 20 100 Td (A sample ) Tj /M 10 Tf (z) Tj /M 7 Tf -1.5 Ts (t) Tj 0 Ts /T 10 Tf [( = 1 is e.g.) -500 (fine.)] TJ ET" + more
     func font(_ name: String) -> String { "<</Type/Font/Subtype/Type1/BaseFont/\(name)/Encoding/WinAnsiEncoding/FirstChar 32/LastChar 126/Widths[\(widths)]/FontDescriptor<</Type/FontDescriptor/FontName/\(name)/Flags 32/FontBBox[0 -200 500 700]/ItalicAngle 0/Ascent 700/Descent -200/CapHeight 700/StemV 80>>>>" }
     let objects = ["<</Type/Catalog/Pages 2 0 R>>", "<</Type/Pages/Kids[3 0 R]/Count 1>>",
                    "<</Type/Page/Parent 2 0 R/MediaBox[0 0 300 200]/Contents 4 0 R/Resources<</Font<</T \(font("Times-Roman"))/M \(font("CMMI10"))>>>>>>",
@@ -128,6 +128,12 @@ func makePDF(_ text: String) throws -> URL {
     expect(pieces(String(repeating: "x", count: 9000), limit: 480).joined().count == 9000 && pieces("π₀ is a model.", limit: 480) == ["π₀ is a model."], "text without sentences is not lost either")
     let formula = makeFormula(), all = Passage(formula.page(at: 0)!.selection(for: NSRange(location: 0, length: formula.page(at: 0)!.numberOfCharacters))!)
     expect(all.marked == "A sample {v1} is e.g. fine." && all.formulas.map(\.text) == ["zt = 1"], "a formula is taken out of the text, with what belongs to it: \(all.marked) \(all.formulas.map(\.text))")
+    let far = makeFormula(and: " BT /M 10 Tf 1 0 0 1 99999999999999999999 100 Tm (x) Tj ET").page(at: 0)!
+    expect(Passage(far.selection(for: NSRange(location: 0, length: far.numberOfCharacters))!).marked.hasPrefix("A sample {v1} is"), "a character far off the page does no harm")
+    let turned = makeFormula(), table = PDFDocument(url: try makePDF("On its side"))!.page(at: 0)!
+    table.rotation = 90
+    turned.insert(table, at: 1)
+    expect(Passage(turned.selectionForEntireDocument!).marked == "A sample {v1} is e.g. fine. On its side", "the text of a turned page is translated too")
     let picture = all.pictures(size: 10, limit: 360).first??.image.size ?? .zero
     expect((20...35).contains(picture.width) && (5...12).contains(picture.height), "and cut out of the page: \(picture)")
     func kinds(_ s: String) -> [String]? { all.parts(of: s)?.map { switch $0 { case let .text(t): t; case let .formula(i): "#\(i)" } } }
@@ -195,6 +201,10 @@ func makePDF(_ text: String) throws -> URL {
     var pasted = Item(), plain = Item()
     (pasted.doi, plain.doi) = ("https://doi.org/10.1109/LRA.2023.3330663", "10.1109/lra.2023.3330663")
     expect(pasted.doi == "10.1109/LRA.2023.3330663" && pasted.isSamePaper(as: plain), "a DOI pasted as a link is the same DOI")
+    (pasted.arxiv, plain.doi, plain.arxiv) = ("https://arxiv.org/abs/2407.01812v3", "", "2407.01812")
+    expect(pasted.isSamePaper(as: plain) && pasted.arxiv == "2407.01812", "nor is an arXiv number pasted as a link another one")
+    (plain.arxiv, pasted.arxiv) = ("cond-mat/0207270", "2407.01812")
+    expect(plain.arxiv == "cond-mat/0207270" && pasted.arxiv == "2407.01812", "a plain number stays as it is")
     expect(isDOI("10.1109/LRA.2023.3330663") && !isDOI("10.1109/a b") && !isDOI("see 10.1109/a") && !isDOI(""), "a malformed DOI is not asked for")
     expect(ieeeURL("C++ robots", start: 0).query!.contains("C%2B%2B%20robots"), "a plus is escaped in a query")
     var talk = Item()
@@ -255,6 +265,11 @@ func makePDF(_ text: String) throws -> URL {
     try l.reload()
     expect(l.items[item.id]?.files.count == 1 && l.unreadable == ["BAD1.json"], "reload keeps items and reports a broken file")
     expect((try? l.attach(l.url("items/BAD1.json"), name: "no.pdf", to: item.id)) == nil, "a non-PDF is refused")
+    let lost = l.items[item.id]!.files[0]
+    try fm.removeItem(at: l.url(lost))
+    let gone = l.present(l.items[item.id]!).isEmpty
+    try l.attach(try makePDF("again"), name: "y.pdf", to: item.id)
+    expect(gone && l.items[item.id]!.files == [PDFFile(id: lost.id, name: "y.pdf")] && l.present(l.items[item.id]!).count == 1, "a PDF takes the place of one that is missing on this Mac")
     try l.delete(l.items[item.id]!)
     expect(try l.items.isEmpty && fm.contentsOfDirectory(atPath: l.url("files").path).isEmpty, "delete moves the entry and its PDF")
 }
@@ -446,6 +461,21 @@ func forward(to port: UInt16, broken: Int) async throws -> (port: UInt16, left: 
     let refused = try await dav.upload(a.url(path), to: path, replacing: stale.replacingOccurrences(of: "W/", with: ""))
     expect(refused == nil, "an outdated upload is refused by the server")
 
+    let weak = "W/" + stale.replacingOccurrences(of: "W/", with: "")
+    let late = try await dav.upload(a.url(path), to: path, replacing: weak), deleted = try await dav.delete(path, tag: weak)
+    expect(late == nil && !deleted, "nor does one get through where the server's tags are weak")
+    let fresh = try await dav.tag(path)!, again = try await dav.upload(b.url(path), to: path, replacing: "W/" + fresh)
+    expect(again != nil, "one that is not outdated does")
+    _ = try await sync(b, with: dav)
+
+    let busy = try library("busy")
+    for n in 1...30 { var i = Item(); i.title = "删 \(n)"; try busy.save(i) }
+    let doomed = busy.items.values.max { $0.id < $1.id }!
+    r = try await sync(busy, with: dav) { _ in if busy.items[doomed.id] != nil { try? busy.delete(doomed) } }
+    expect(r.skipped == 1 && r.uploaded == 29, "a paper deleted during a sync does not end it: \(r)")
+    for i in busy.items.values where i.title.hasPrefix("删 ") { try busy.delete(i) }
+    _ = try await sync(busy, with: dav, allowManyDeletions: true)
+
     try await tick()
     try Data("{half".utf8).write(to: folder.appendingPathComponent("paperlite/\(path)"))
     let before = a.items[ids[6]]
@@ -577,7 +607,6 @@ func makeZotero() throws -> URL {
     window.close()
 }
 
-/// Reads the user's own library, because Spotlight leaves temporary folders out.
 /// Exchanges a made-up old app for a made-up new one.
 func update() throws {
     func tool(_ path: String, _ arguments: String...) throws { let p = Process(); (p.executableURL, p.arguments, p.standardOutput, p.standardError) = (URL(fileURLWithPath: path), arguments, FileHandle.nullDevice, FileHandle.nullDevice); try p.run(); p.waitUntilExit() }
@@ -616,6 +645,7 @@ func update() throws {
     expect(try fm.contentsOfDirectory(atPath: old.deletingLastPathComponent().path) == ["Sheaf.app"], "and leaves nothing beside it")
 }
 
+/// Reads the user's own library, because Spotlight leaves temporary folders out.
 func fullText(_ folder: URL) throws {
     let files = try fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil).filter { $0.pathExtension == "pdf" }.sorted { $0.path < $1.path }.prefix(5)
     for file in files {

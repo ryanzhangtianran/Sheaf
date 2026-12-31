@@ -21,7 +21,7 @@ struct HeldTabs {
 extension AppModel {
     /// Opens the PDF in a tab, or goes to the tab that already shows it.
     func open(_ item: Item, _ file: PDFFile? = nil) {
-        guard let file = file ?? item.files.first else {
+        guard let file = file ?? library.present(item).first else {
             if let url = webURL(item) { NSWorkspace.shared.open(url) }
             return
         }

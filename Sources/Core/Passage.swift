@@ -21,9 +21,9 @@ public struct Passage {
     public init(_ selection: PDFSelection) {
         plain = unwrapped(selection.string ?? "")
         var out = ""
-        for page in selection.pages where page.rotation == 0 {
-            guard let drawn = page.pageRef, let text = page.string.map({ $0 as NSString }) else { continue }
-            let glyphs = GlyphReader.glyphs(on: drawn)
+        for page in selection.pages {
+            guard let text = page.string.map({ $0 as NSString }) else { continue }
+            let glyphs = page.rotation == 0 ? page.pageRef.map(GlyphReader.glyphs) ?? [] : []  // on a turned page formulas are not found, only its text
             for i in 0..<selection.numberOfTextRanges(on: page) {
                 let range = NSIntersectionRange(selection.range(at: i, on: page), NSRange(location: 0, length: text.length))
                 var from = range.location
@@ -132,7 +132,7 @@ private struct Line {
         let near = Dictionary(grouping: glyphs) { Int($0.x.rounded()) }
         text.enumerateSubstrings(in: range, options: .byComposedCharacterSequences) { s, r, _, _ in
             if s == "\n" { row += 1 }
-            guard let s, s.contains(where: { !$0.isWhitespace }), let at = page.selection(for: r)?.bounds(for: page), at.width > 0 else { return }
+            guard let s, s.contains(where: { !$0.isWhitespace }), let at = page.selection(for: r)?.bounds(for: page), at.width > 0, isOnPaper(at.minX), isOnPaper(at.maxX), isOnPaper(at.minY) else { return }
             // PDFKit shares the space between two words out to the letters beside it.
             let x = Int(at.minX.rounded()), foot = at.minY + at.height * 0.25
             func distance(_ g: Glyph) -> CGFloat { abs(g.baseline - foot) + abs(g.x - at.minX) + 3 * abs(g.width - at.width) }

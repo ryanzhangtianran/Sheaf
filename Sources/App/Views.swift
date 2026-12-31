@@ -448,7 +448,7 @@ struct ItemTable: View, Equatable {
         .contextMenu(forSelectionType: String.self) { ids in
             if !ids.isEmpty {
                 if ids.count == 1, let item = m.library.items[ids.first!] {
-                    if item.files.isEmpty { Button("添加 PDF…") { pickPDFs { m.addPDFs($0, to: item.id) } } } else { Button("打开 PDF") { m.open(item) } }
+                    if m.library.present(item).isEmpty { Button("添加 PDF…") { pickPDFs { m.addPDFs($0, to: item.id) } } } else { Button("打开 PDF") { m.open(item) } }
                     Button("显示信息") { m.selection = ids; showInfo = true }
                     Divider()
                 }
@@ -486,6 +486,7 @@ struct InfoPage: View {
     let item: Item
 
     var body: some View {
+        let files = m.library.present(item)
         ReadingPage(compact: true) {
             VStack(alignment: .leading, spacing: 10) {
                 EditField(label: "标题", prompt: "标题", value: item.title, shown: readable(item.title)) { text in m.edit(item.id) { $0.title = text } }.font(.title3.weight(.semibold))
@@ -501,13 +502,13 @@ struct InfoPage: View {
                             .popover(isPresented: $editing.on, arrowEdge: .bottom) { details.presentationBackground(Color(nsColor: .windowBackgroundColor)) }
                     }.labelStyle(.iconOnly).buttonStyle(.borderless).imageScale(.large)
                 }.lineLimit(1)
-                if item.files.isEmpty {
+                if files.isEmpty {
                     HStack(spacing: 8) {
                         if item.arxivPDF != nil { Button("下载 PDF", systemImage: "arrow.down.doc") { m.downloadPDF(item) }.disabled(m.downloading.contains(item.id)).help("从 arXiv 下载") }
                         Button("添加 PDF…", systemImage: "doc.badge.plus") { pickPDFs { m.addPDFs($0, to: item.id) } }.help("添加本机上的 PDF")
                     }
                 }
-                else if item.files.count > 1 { Menu("打开 PDF", systemImage: "book") { ForEach(item.files) { f in Button(f.name) { m.open(item, f) } } }.fixedSize() }
+                else if files.count > 1 { Menu("打开 PDF", systemImage: "book") { ForEach(files) { f in Button(f.name) { m.open(item, f) } } }.fixedSize() }
                 else if m.active == nil { Button("打开 PDF", systemImage: "book") { m.open(item) }.buttonStyle(.borderedProminent) }
             }
             Divider()
@@ -621,7 +622,7 @@ struct HitPDF: View {
         }
         .task(id: loading.attempt) {
             loading.problem = nil
-            if let mine = m.library.existing(hit.item)?.files.first.map(m.library.url), FileManager.default.fileExists(atPath: mine.path) { return loading.file = mine }
+            if let mine = m.library.existing(hit.item).flatMap({ m.library.present($0).first }) { return loading.file = m.library.url(mine) }
             try? await Task.sleep(for: .milliseconds(300))  // while going through the list with the arrow keys
             guard !Task.isCancelled else { return }
             do {

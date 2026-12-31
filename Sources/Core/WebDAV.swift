@@ -62,6 +62,7 @@ public final class WebDAV: NSObject, URLSessionTaskDelegate, @unchecked Sendable
 
     /// Returns the new tag ("" if the server did not say), or nil if the server's file is not the `replacing` version.
     func upload(_ file: URL, to path: String, replacing: String?) async throws -> String? {
+        if let replacing, try await isOutdated(path, replacing) { return nil }
         var r = request("PUT", base.appendingPathComponent(path))
         if let replacing { ifMatch(&r, replacing) } else { r.setValue("*", forHTTPHeaderField: "If-None-Match") }
         let (_, response) = try await retrying { [r] in try await session.upload(for: r, fromFile: file) }
@@ -73,6 +74,7 @@ public final class WebDAV: NSObject, URLSessionTaskDelegate, @unchecked Sendable
 
     /// False if the server's file changed in the meantime.
     func delete(_ path: String, tag: String) async throws -> Bool {
+        if try await isOutdated(path, tag) { return false }
         let code = try await send("DELETE", base.appendingPathComponent(path)) { self.ifMatch(&$0, tag) }.code
         if code == 412 { return false }
         guard [200, 204, 404].contains(code) else { throw failure(code, "删除 \(path)") }
@@ -91,6 +93,9 @@ public final class WebDAV: NSObject, URLSessionTaskDelegate, @unchecked Sendable
     private func ifMatch(_ r: inout URLRequest, _ tag: String) {
         if tag.hasPrefix("\"") { r.setValue(tag, forHTTPHeaderField: "If-Match") }
     }
+
+    /// Where If-Match cannot be used, the server is asked right before a change. That leaves another device only a moment.
+    private func isOutdated(_ path: String, _ tag: String) async throws -> Bool { tag.hasPrefix("\"") ? false : try await !Self.same(self.tag(path), tag) }
 
     private func request(_ method: String, _ url: URL) -> URLRequest {
         var r = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 120)

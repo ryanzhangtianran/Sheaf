@@ -191,6 +191,7 @@ private actor Syncer {
     /// One refused file must not hold up all the others.
     func attempt(_ path: String, _ mine: String?, _ theirs: String?) async throws {
         do { try await settle(path, mine, theirs) } catch let e as Refused { if e.code == 413 { report.tooLarge.append(path) } else { report.refused.append(path) } }
+        catch is CocoaError where mine != nil && !FileManager.default.fileExists(atPath: library.url(path).path) { report.skipped += 1 }  // deleted here since the sync began
     }
 
     func namesEditedPDF(_ path: String, in entry: URL) -> Bool {

@@ -31,7 +31,9 @@ public struct Item: Codable, Hashable, Identifiable {
     public var date = "", venue = "", volume = "", issue = "", pages = ""
     /// Without the "https://doi.org/" that comes along when it is copied from a page.
     public var doi = "" { didSet { if !doi.hasPrefix("10."), let r = doi.range(of: #"10\.\d{4,9}/\S+"#, options: .regularExpression) { doi = String(doi[r]) } } }
-    public var arxiv = "", url = "", abstract = ""
+    /// Without the "https://arxiv.org/abs/", likewise.
+    public var arxiv = "" { didSet { if let id = arxivID(arxiv) { arxiv = id } } }
+    public var url = "", abstract = ""
     public var tags: [String] = []
     /// Collection paths such as "Robotics/Grasping".
     public var collections: [String] = []
@@ -175,13 +177,16 @@ public final class Library: ObservableObject {
         for file in item.files where FileManager.default.fileExists(atPath: url(file).path) { try trash(url(file)) }
     }
 
-    /// Copies a PDF in and links it to the item.
+    /// The PDFs of an entry that are on this Mac. A server may have refused one that is listed.
+    public func present(_ item: Item) -> [PDFFile] { item.files.filter { FileManager.default.fileExists(atPath: url($0).path) } }
+
+    /// Copies a PDF in and links it to the item, in the place of one that is missing here.
     public func attach(_ source: URL, name: String, to id: String) throws {
         guard var item = items[id] else { throw Failure("条目已不存在") }
         guard Layout.isPDF(source) else { throw Failure("“\(name)”不是 PDF 文件") }
-        let file = PDFFile(name: name)
+        let here = present(item), gap = item.files.firstIndex { !here.contains($0) }, file = PDFFile(id: gap.map { item.files[$0].id } ?? newID(), name: name)
         try FileManager.default.copyItem(at: source, to: url(file))
-        item.files.append(file)
+        if let gap { item.files[gap] = file; objectWillChange.send() } else { item.files.append(file) }  // the entry itself may stay the same
         try save(item)
     }
 

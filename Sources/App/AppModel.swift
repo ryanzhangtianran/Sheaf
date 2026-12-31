@@ -68,7 +68,7 @@ final class AppModel: ObservableObject {
         library.hasUnsavedEdits = { [pdf] in pdf.hasUnsavedEdits($0) }
         library.didReplace = { [weak self, pdf] path in
             pdf.fileWasReplaced(path)
-            if let self, let shown = self.active.flatMap({ id in self.tabs.first { $0.id == id }?.item }) ?? self.current?.id, path == "items/\(shown).json" { EditField.endEditing() }
+            if let self, let shown = self.shownEntry, path == "items/\(shown).json" { EditField.endEditing() }
         }
         pdf.onSelection = { [weak self] selected in
             guard let self else { return }
@@ -143,6 +143,8 @@ final class AppModel: ObservableObject {
     var collections: [String] { collectionCounts.keys.sorted { $0.localizedStandardCompare($1) == .orderedAscending } }
 
     var current: Item? { selection.count == 1 ? library.items[selection.first!] : nil }
+    /// The one in the info column, where it may be being edited.
+    private var shownEntry: String? { active.flatMap { id in tabs.first { $0.id == id }?.item } ?? current?.id }
     var selected: [Item] { rows.filter { selection.contains($0.id) } }
     var hit: Hit? { hits.first { $0.id == hitID } }
 
@@ -344,7 +346,7 @@ final class AppModel: ObservableObject {
         let known = await Task.detached { [library] in Dictionary(uniqueKeysWithValues: todo.map { item in (item.id, autoreleasepool { clues(in: library.url(item.files[0]), name: item.files[0].name) }) }) }.value
         let failed = try await Search.shared.identify(known) { id, item in
             if let item {
-                if self.current?.id == id { EditField.endEditing() }  // or the next keystroke would bring the old text back
+                if self.shownEntry == id { EditField.endEditing() }  // or the next keystroke would bring the old text back
                 self.edit(id) { $0.complete(from: item) }
             }
             settled(id, item)
@@ -405,7 +407,7 @@ final class AppModel: ObservableObject {
             if !r.tooLarge.isEmpty { problems.append("服务器不收这么大的文件，有 \(r.tooLarge.count) 个 PDF 没有上传，其他的都已同步\(names(r.tooLarge))") }
             if !r.refused.isEmpty { problems.append("服务器拒绝了 \(r.refused.count) 个文件，其他的都已同步，下次会再试\(names(r.refused))") }
             if r.skipped > 0 { problems.append("跳过 \(r.skipped) 个，下次同步会再试。") }
-            self.message = problems.isEmpty ? nil : problems.joined(separator: "\n")
+            if !problems.isEmpty { self.message = problems.joined(separator: "\n") }  // or a download that failed meanwhile would go unnoticed
         }
     }
 
